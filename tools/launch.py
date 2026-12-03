@@ -1,0 +1,74 @@
+"""Start Event Universe (started by START.cmd; standard library only).
+
+Runs the Control Center (http://127.0.0.1:8765/) and the local websites (http://<domain>.localhost:8800/) in this
+window and opens the Control Center in the browser. Closing the window (or Ctrl+C) stops both.
+"""
+from __future__ import annotations
+
+import os
+import socket
+import subprocess
+import sys
+import time
+import webbrowser
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CONTROL_CENTER = ("127.0.0.1", 8765)
+WEBSITES = ("127.0.0.1", 8800)
+
+
+def listening(address: tuple[str, int]) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.5)
+        return sock.connect_ex(address) == 0
+
+
+def main() -> int:
+    url = f"http://{CONTROL_CENTER[0]}:{CONTROL_CENTER[1]}/"
+    database = Path(os.environ.get("EVENT_UNIVERSE_DB") or ROOT / "var" / "event_universe.sqlite3")
+    if not database.is_file():
+        print("  Event Universe er ikke installeret endnu: dobbeltklik paa INSTALLER.cmd foerst.")
+        return 1
+    if listening(CONTROL_CENTER):
+        print(f"  Event Universe koerer allerede. Aabner {url}")
+        webbrowser.open(url)
+        return 0
+
+    env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), PYTHONIOENCODING="utf-8")
+    command = [sys.executable, "-m", "event_universe"]
+    processes = [subprocess.Popen(command + ["web", "serve", "--port", str(CONTROL_CENTER[1])], cwd=ROOT, env=env)]
+    if not listening(WEBSITES):
+        processes.append(subprocess.Popen(command + ["site", "serve", "--port", str(WEBSITES[1])], cwd=ROOT, env=env))
+
+    deadline = time.monotonic() + 30
+    while not listening(CONTROL_CENTER):
+        if processes[0].poll() is not None or time.monotonic() > deadline:
+            print("\n  FEJL: Control Center kunne ikke starte (se beskeden ovenfor).")
+            for process in processes:
+                process.terminate()
+            return 1
+        time.sleep(0.3)
+
+    print()
+    print("  ==================================================")
+    print(f"   Event Universe koerer:  {url}")
+    print(f"   Websites:               http://<domaene>.localhost:{WEBSITES[1]}/")
+    print("   Luk dette vindue (eller tryk Ctrl+C) for at stoppe.")
+    print("  ==================================================")
+    print()
+    webbrowser.open(url)
+    try:
+        while processes[0].poll() is None:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.terminate()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

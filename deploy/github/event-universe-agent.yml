@@ -1,0 +1,56 @@
+# TEMPLATE ONLY - not active. Copy to .github/workflows/ in a private Event Universe repository after owner approval.
+# Mirrors the restrictions of EventCPH's proven runtime without touching EventCPH:
+# included-seat auth via github.token + copilot-requests, no shell/read/write tools, credit cap, JSON output.
+# The local CopilotActionsProvider dispatches this workflow, polls the run and downloads the result artifact.
+name: Event Universe agent call
+run-name: agent ${{ inputs.request_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: Request id (hash prefix, no secrets)
+        required: true
+        type: string
+      payload:
+        description: base64(gzip(JSON {prompt, model, max_credits})) - data only, no secrets
+        required: true
+        type: string
+permissions:
+  contents: read
+  copilot-requests: write
+concurrency:
+  group: event-universe-agent
+  cancel-in-progress: false
+jobs:
+  agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Install pinned official Copilot CLI
+        run: npm install --prefix "$RUNNER_TEMP/cli" --no-audit --no-fund @github/copilot@1.0.107
+      - name: Run one bounded agent call
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PAYLOAD: ${{ inputs.payload }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/agent"; mkdir -p "$work/out"; cd "$work"
+          printf '%s' "$PAYLOAD" | base64 -d | gunzip > request.json
+          credits=$(jq -r '.max_credits // 30' request.json); if [ "$credits" -gt 30 ]; then credits=30; fi
+          model=$(jq -r '.model // empty' request.json)
+          args=(--no-ask-user --output-format=json "--max-ai-credits=$credits" --disable-builtin-mcps
+                --deny-tool=shell --deny-tool=write --deny-tool=read)
+          if [ -n "$model" ]; then args+=("--model=$model"); fi
+          jq -r '.prompt' request.json | COPILOT_HOME="$work/home" timeout 480 \
+            "$RUNNER_TEMP/cli/node_modules/.bin/copilot" "${args[@]}" > out/events.jsonl
+      - name: Return the actual result (no automatic retry)
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: agent-result-${{ inputs.request_id }}
+          path: ${{ runner.temp }}/agent/out/events.jsonl
+          retention-days: 1
+          if-no-files-found: warn

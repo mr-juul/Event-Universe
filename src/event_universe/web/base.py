@@ -1,0 +1,49 @@
+"""Shared helpers for page handlers."""
+from __future__ import annotations
+
+from typing import Callable
+
+from . import ui
+from .auth import has_role
+from .http import HTTPError, Request, Response
+from .services import ControlCenter, ServiceError
+
+
+def cc(req: Request) -> ControlCenter:
+    return req.services
+
+
+def can(req: Request, role: str) -> bool:
+    return req.user is not None and has_role(req.user.role, role)
+
+
+def actor(req: Request) -> str:
+    return f"user:{req.user.username}"
+
+
+def render(req: Request, title: str, body: str, crumbs: tuple = ()) -> Response:
+    services = cc(req)
+    counts = {"reviews": len(services.review_queue()),
+              "exceptions": services.scalar("SELECT COUNT(*) FROM site_exceptions WHERE status IN ('requested', "
+                                            "'awaiting_review', 'under_review', 'escalated')")}
+    return Response(ui.layout(req, title, body, crumbs=crumbs, counts=counts,
+                              shadow_mode=services.settings.shadow_mode))
+
+
+def filters(req: Request, *names: str) -> dict[str, str]:
+    return {name: req.arg(name) for name in names if req.arg(name)}
+
+
+def found(fn: Callable, *args):
+    try:
+        return fn(*args)
+    except (ServiceError, ValueError):
+        raise HTTPError(404) from None
+
+
+def act(back: str, fn: Callable[[], str]) -> Response:
+    """Run a command; report its outcome on the page we came from."""
+    try:
+        return Response.redirect(back, notice=fn())
+    except ValueError as exc:  # ServiceError and validated domain errors carry user-safe messages
+        return Response.redirect(back, error=str(exc))

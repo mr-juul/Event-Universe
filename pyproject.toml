@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "event-universe"
+version = "0.1.0"
+description = "Central event, editorial and distribution engine for multiple websites"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+event-universe = "event_universe.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+event_universe = ["migrations/*.sql"]
