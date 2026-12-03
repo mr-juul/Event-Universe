@@ -41,6 +41,19 @@ Luk det sorte vindue for at stoppe systemet. Alt kører kun på din egen maskine
 - **Glemt adgangskode:** kør `INSTALLER.cmd` igen og svar *j* til at ændre adgangskoden.
 - **Flere brugere:** se [docs/SETUP.md](docs/SETUP.md) (kommandoen `web user add`).
 
+## Websites på internettet (Cloudflare)
+
+Åbn Control Center → **Configuration → Hosting**. Guiden tager dig igennem fire trin:
+
+1. **API-nøgle** – guiden viser præcis, hvilke rettigheder nøglen skal have i Cloudflare. Det er det eneste, du
+   skal taste ind.
+2. **Konto og tunnel** – findes eller oprettes automatisk.
+3. **Forbind denne PC** – én knap installerer Cloudflares `cloudflared` som Windows-tjeneste (Windows beder om
+   administrator-tilladelse).
+4. **Domæner** – viser hvert sites domæne, og om det er klar i Cloudflare; ét klik opretter DNS og tunnel-regel.
+
+Websites er kun online, mens Event Universe kører, og PC'en er tændt. Control Center gøres aldrig offentligt.
+
 ## Data og backup
 
 Alt, der er dit, ligger i mappen `var\` (database, backups, logfiler, medier). Den kommer aldrig med på GitHub.

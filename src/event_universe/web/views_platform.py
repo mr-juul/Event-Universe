@@ -279,7 +279,8 @@ def _hosting_card(req: Request, site) -> str:
     s = cc(req)
     connected = hosting.CloudflareConfig.from_env(s.env, s.settings.backup_dir) is not None
     if not connected:
-        return ui.empty("Ikke tilsluttet", "Cloudflare-adgang er ikke sat op på denne PC. Se Hosting-indstillinger.")
+        guide = '<a class="btn" href="/settings/hosting">Åbn Cloudflare-guiden</a>' if can(req, "admin") else ""
+        return ui.empty("Ikke tilsluttet", "Cloudflare-adgang er ikke sat op på denne PC.") + guide
     button = ""
     if can(req, "admin"):
         button = ui.post_form(req, f"/sites/{site.site_id}/publish", f'<input type="hidden" name="site_id" '

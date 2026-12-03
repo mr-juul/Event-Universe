@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 from .. import update as update_module
 from . import ui
@@ -301,54 +302,259 @@ def settings_system(req: Request) -> Response:
     return render(req, "System settings", body, (("System settings", ""),))
 
 
+_TUNNEL_STATE = {"healthy": ("forbundet", "ok"), "degraded": ("delvist forbundet", "warn"), "down": ("nede", "bad"),
+                 "inactive": ("ikke forbundet endnu", "warn")}
+_TOKEN_STEPS = (
+    'Åbn ' + ui.ext_link("https://dash.cloudflare.com/profile/api-tokens", "Cloudflare → My Profile → API Tokens")
+    + " (log ind, eller opret en gratis konto).",
+    "Klik <strong>Create Token</strong> og vælg <strong>Create Custom Token → Get started</strong>.",
+    "Token name: <code>Event Universe</code>.",
+    "Permissions – tilføj tre linjer: <code>Account · Cloudflare Tunnel · Edit</code>, <code>Zone · DNS · Edit</code> "
+    "og <code>Zone · Zone · Read</code>.",
+    "Account Resources: <code>Include · din konto</code>. Zone Resources: <code>Include · All zones from an account · "
+    "din konto</code>.",
+    "Klik <strong>Continue to summary → Create Token</strong>, kopiér nøglen og indsæt den herunder.",
+)
+
+
+def _wizard_step(number: int, title: str, state: str, body: str) -> str:
+    tone, text = {"done": ("ok", "Færdig"), "todo": ("warn", "Mangler"), "wait": ("plain", "Venter")}[state]
+    if state == "wait":
+        body = '<p class="small muted">Gør de forrige trin færdige først.</p>'
+    return '<div class="section-gap">' + ui.card(f"{number}. {title}", body, actions=ui.badge(state, tone, text=text)) \
+        + "</div>"
+
+
+def _wizard_error(text: str | None) -> str:
+    return f'<div class="notice err" role="alert">{ui.icon("alert")}<span>{h(text)}</span></div>' if text else ""
+
+
+def _cloudflare_wizard(req: Request, values: dict[str, str]) -> str:
+    """Four steps; only the API token is typed in, accounts, tunnels and domains are looked up in Cloudflare."""
+    from .. import hosting
+    from ..sites import SiteRegistry
+
+    s = cc(req)
+    token, account_id, tunnel_id = values["token"], values["account_id"], values["tunnel_id"]
+    setup = hosting.CloudflareSetup(token) if token else None
+    errors: dict[int, str] = {}
+    accounts = tunnels = zones = None
+    account = tunnel = None
+    if setup:
+        try:
+            accounts = setup.accounts()
+        except hosting.HostingError as exc:
+            errors[1] = str(exc)
+    if accounts:
+        account = next((a for a in accounts if a["id"] == account_id), None)
+        if account_id and account is None:
+            errors[2] = "Den gemte konto findes ikke for denne API-nøgle. Vælg en konto."
+    if account:
+        try:
+            tunnels = setup.tunnels(account["id"])
+        except hosting.HostingError as exc:
+            errors[2] = str(exc)
+    if tunnels is not None and tunnel_id:
+        tunnel = next((t for t in tunnels if t["id"] == tunnel_id), None)
+        if tunnel is None:
+            errors[2] = "Den gemte tunnel findes ikke længere. Vælg eller opret en ny."
+    if tunnel:
+        try:
+            zones = setup.zones(account["id"])
+        except hosting.HostingError as exc:
+            errors[4] = str(exc)
+
+    def form(step: str, inner: str, confirm: str = "") -> str:
+        return ui.post_form(req, "/settings/hosting", f'<input type="hidden" name="step" value="{step}">' + inner,
+                            confirm=confirm, cls="")
+
+    token_form = form("token", ui.field("token", "API-nøgle (API token)", kind="password", required=True,
+                                        attrs='autocomplete="off"')
+                      + ui.button("Gem og test", kind="primary", icon_name="check"))
+    steps_list = '<ol class="list small">' + "".join(f"<li>{x}</li>" for x in _TOKEN_STEPS) + "</ol>"
+    if accounts:
+        step1 = (ui.kv([("API-nøgle", ui.badge("ok", "ok", text="virker")),
+                        ("Konti", h(", ".join(a["name"] for a in accounts)))])
+                 + '<details class="disclosure"><summary>Skift API-nøgle</summary>' + steps_list + token_form
+                 + "</details>")
+    else:
+        step1 = (_wizard_error(errors.get(1)) + "<p>Programmet skal have en API-nøgle fra Cloudflare for at kunne "
+                 "oprette tunnel og DNS for dine domæner. Sådan laver du den:</p>" + steps_list + token_form)
+    out = _wizard_step(1, "API-nøgle fra Cloudflare", "done" if accounts else "todo", step1)
+
+    step2 = _wizard_error(errors.get(2))
+    if accounts and (len(accounts) > 1 or account is None):
+        step2 += form("account", ui.select("account_id", "Cloudflare-konto", [(a["id"], a["name"]) for a in accounts],
+                                           account["id"] if account else "", blank=None)
+                      + ui.button("Vælg konto", icon_name="check"))
+    if account and tunnels is not None:
+        usable = [t for t in tunnels if t["remote_config"]]
+        step2 += ('<p>En tunnel er en sikker forbindelse fra denne PC ud til Cloudflare. Der skal ikke åbnes porte '
+                  "i routeren, og din IP-adresse bliver ikke vist.</p>")
+        if tunnel:
+            label, tone = _TUNNEL_STATE.get(tunnel["status"], (tunnel["status"], "warn"))
+            step2 += ui.kv([("Valgt tunnel", f'<strong>{h(tunnel["name"])}</strong>'),
+                            ("Tunnel ID", f'<code>{h(tunnel["id"])}</code>'), ("Status", ui.badge(label, tone))])
+        choices = ""
+        if usable:
+            choices += form("tunnel", ui.select("tunnel_id", "Brug en eksisterende tunnel", [
+                (t["id"], f'{t["name"]} ({_TUNNEL_STATE.get(t["status"], (t["status"],))[0]})') for t in usable],
+                tunnel["id"] if tunnel else "", blank=None) + ui.button("Brug denne tunnel", icon_name="check"))
+        locked = [t["name"] for t in tunnels if not t["remote_config"]]
+        if locked:
+            choices += (f'<p class="small muted">Styres lokalt med en config-fil og kan ikke bruges her: '
+                        f'{h(", ".join(locked))}.</p>')
+        choices += form("create_tunnel", ui.button(f"Opret ny tunnel ‘{hosting.TUNNEL_NAME}’",
+                                                   kind="" if tunnel else "primary", icon_name="globe"))
+        step2 += (f'<details class="disclosure"><summary>Skift tunnel</summary>{choices}</details>' if tunnel
+                  else choices)
+    out += _wizard_step(2, "Konto og tunnel", "done" if tunnel else ("todo" if accounts else "wait"), step2)
+
+    healthy = bool(tunnel and tunnel["status"] == "healthy")
+    if healthy:
+        step3 = ("<p>Denne PC er forbundet til Cloudflare. Forbindelsen (Windows-tjenesten <code>cloudflared</code>) "
+                 "starter automatisk, når PC'en tændes.</p>")
+    else:
+        step3 = ("<p>Cloudflares lille program <code>cloudflared</code> skal køre på denne PC. Klik på knappen: Windows "
+                 "spørger om administrator-tilladelse, og et vindue henter og installerer programmet som en tjeneste, "
+                 "der starter automatisk med Windows. Når vinduet skriver <strong>OK</strong>, klikker du "
+                 "<strong>Tjek igen</strong>.</p>"
+                 + '<div class="grid cols-2">' + form("connect", ui.button("Installer forbindelsen på denne PC",
+                                                                         kind="primary", icon_name="download"))
+                 + '<a class="btn" href="/settings/hosting">' + ui.icon("refresh") + "Tjek igen</a></div>"
+                 + '<details class="disclosure"><summary>Gør det selv i stedet</summary><ol class="list small">'
+                   "<li>Installer cloudflared: <code>winget install --id Cloudflare.cloudflared</code></li>"
+                   "<li>Find tunnel-nøglen i Cloudflare: Zero Trust → Networks → Tunnels → din tunnel → Configure.</li>"
+                   "<li>Kør i en kommandoprompt som administrator: <code>cloudflared service install &lt;nøgle&gt;</code></li>"
+                   "</ol></details>")
+    out += _wizard_step(3, "Forbind denne PC", "done" if healthy else ("todo" if tunnel else "wait"), step3)
+
+    active = [z for z in zones or [] if z["status"] == "active"]
+    step4 = _wizard_error(errors.get(4))
+    if zones is not None:
+        rows = []
+        for site in SiteRegistry(s.conn).list():
+            zone = hosting.zone_for(site.domain, zones)
+            state = (ui.badge("ok", "ok", text="klar") if zone and zone["status"] == "active" else
+                     ui.badge("pending", "warn", text="venter på nameservers") if zone else
+                     ui.badge("missing", "bad", text="ikke i Cloudflare"))
+            button = (ui.post_form(req, f"/sites/{site.site_id}/publish",
+                                   f'<input type="hidden" name="site_id" value="{h(site.site_id)}">'
+                                   + ui.button("Opret/tjek DNS og tunnel", small=True, icon_name="globe"))
+                      if zone and zone["status"] == "active" and healthy else "")
+            rows.append([h(site.name or site.domain), f"<code>{h(site.domain)}</code>", state, button])
+        pending = [z for z in zones if z["status"] != "active"]
+        step4 += ("<p>Hvert websites domæne skal ligge i din Cloudflare-konto: "
+                  + ui.ext_link("https://dash.cloudflare.com/?to=/:account/add-site", "Cloudflare → Add a domain")
+                  + " → vælg <strong>Free</strong> → skift nameservers hos din domæneudbyder til dem, Cloudflare viser. "
+                  "Det kan tage op til et døgn. Klik derefter <strong>Opret/tjek DNS og tunnel</strong> ud for "
+                  "sitet.</p>"
+                  + ui.table(["Site", "Domæne", "Cloudflare", ""], rows, empty_text="Ingen sites endnu",
+                             empty_hint="Opret et site under Sites først."))
+        if pending:
+            step4 += ui.kv([(z["name"], "Nameservers: " + h(", ".join(z["name_servers"]) or "se Cloudflare"))
+                            for z in pending])
+        step4 += ('<p class="small muted">Websites er kun online, mens Event Universe kører på denne PC (genvejen på '
+                  "skrivebordet), og PC'en er tændt. Control Center bliver aldrig gjort offentligt.</p>")
+    out += _wizard_step(4, "Domæner og websites", "done" if active and healthy else ("todo" if tunnel else "wait"),
+                        step4)
+    if any(values.values()):
+        out += '<div class="section-gap">' + form("forget", ui.button("Nulstil Cloudflare-opsætning",
+                                                                     icon_name="refresh"),
+                                                  confirm="Glem API-nøgle, konto og tunnel på denne PC? Intet ændres "
+                                                          "i Cloudflare.") + "</div>"
+    return out
+
+
 def settings_hosting(req: Request) -> Response:
     from .. import hosting
     s = cc(req)
-    admin = can(req, "admin")
-    config = hosting.CloudflareConfig.from_env(s.env, s.settings.backup_dir)
-    
-    # Cloudflare status
-    cf_data = [
-        ("Status", hosting.status(s.env, s.settings.backup_dir)),
-    ]
-    if config:
-        cf_data.append(("Account ID", f'<code>{h(config.account_id)}</code>'))
-        cf_data.append(("Tunnel ID", f'<code>{h(config.tunnel_id)}</code>'))
-    
-    # Public sites status
+    backup_dir = s.settings.backup_dir
+    values = hosting.current_values(s.env, backup_dir)
+    connected = all(values.values())
+    cf_data = [("Status", ui.badge("on" if connected else "off", "ok" if connected else "warn",
+                                   text=hosting.status(s.env, backup_dir)))]
+    if values["account_id"]:
+        cf_data.append(("Account ID", f'<code>{h(values["account_id"])}</code>'))
+    if values["tunnel_id"]:
+        cf_data.append(("Tunnel ID", f'<code>{h(values["tunnel_id"])}</code>'))
+    cf_data.append(("Gemt i", f'<code>{h(hosting.settings_file(backup_dir))}</code>'))
     public_url = s.env.get("EVENT_UNIVERSE_PUBLIC_URL", "").strip()
     public_data = [
         ("Public URL", f'<code>{h(public_url)}</code>' if public_url else "not set (using localhost:8800)"),
-        ("Preview mode", "Live domains" if public_url else "Local development")
-    ]
-    
-    form_body = ""
-    if admin:
-        form_body = (
-            '<form class="grid cols-1 section-gap" method="POST" action="/settings/hosting">'
-            + ui.csrf_field(req)
-            + '<fieldset><legend>Cloudflare integration</legend>'
-            + '<p class="small muted">These values will be stored securely and loaded automatically on startup.</p>'
-            + '<label>Account ID<input type="text" name="account_id" value="' + h(config.account_id if config else "") + '" placeholder="e.g., 1234567890abcdef"></label>'
-            + '<label>Tunnel ID<input type="text" name="tunnel_id" value="' + h(config.tunnel_id if config else "") + '" placeholder="e.g., 00000000-0000-0000-0000-000000000000"></label>'
-            + '<label>API Token<input type="password" name="api_token" placeholder="Leave blank to keep current; not stored in files"></label>'
-            + '</fieldset>'
-            + ui.button("Save", icon_name="save")
-            + '</form>'
-        )
-    
-    cf_card = ui.card("Cloudflare status", ui.kv(cf_data))
-    if form_body:
-        cf_card += '<div class="section-gap">' + ui.card("Configuration", form_body) + "</div>"
-    
-    public_card = ui.card("Public sites", ui.kv(public_data) + 
-                         '<p class="small muted section-gap">Make sure <code>site serve --port 8800</code> is running in another window for preview links to work.</p>')
-    
-    body = (ui.page_head("Hosting settings", eyebrow="PLATFORM", text="Cloudflare integration for automatic domain "
-                         "publication and tunnel management.")
-            + _settings_tabs("hosting") 
-            + '<div class="grid cols-2 section-gap">' + cf_card + public_card + '</div>')
+        ("Preview mode", "Live domains" if public_url else "Local development")]
+    public_card = ui.card("Public sites", ui.kv(public_data) + '<p class="small muted section-gap">The website server '
+                          "(port 8800) is started together with the Control Center by START.cmd.</p>")
+    body = (ui.page_head("Hosting settings", eyebrow="PLATFORM", text="Gør dine websites tilgængelige på internettet "
+                         "via Cloudflare – guiden tager dig igennem det trin for trin.")
+            + _settings_tabs("hosting")
+            + '<div class="grid cols-2 section-gap">' + ui.card("Cloudflare status", ui.kv(cf_data)) + public_card
+            + "</div>")
+    if can(req, "admin"):
+        body += _cloudflare_wizard(req, values)
     return render(req, "Hosting settings", body, (("Hosting settings", ""),))
+
+
+def _hosting_post(req: Request) -> Response:
+    from .. import hosting
+    s = cc(req)
+    backup_dir = s.settings.backup_dir
+    step = req.field("step", limit=40)
+    values = hosting.current_values(s.env, backup_dir)
+
+    def run() -> str:
+        if step == "forget":
+            hosting.forget_values(backup_dir)
+            return "Cloudflare-opsætningen er nulstillet på denne PC."
+        if step == "token":
+            token = req.field("token", limit=1000).strip()
+            if not token:
+                raise ValueError("Indsæt API-nøglen fra Cloudflare.")
+            accounts = hosting.CloudflareSetup(token).accounts()
+            ids = {a["id"] for a in accounts}
+            account = accounts[0]["id"] if len(accounts) == 1 else (values["account_id"] if values["account_id"] in ids
+                                                                    else "")
+            hosting.save_values(backup_dir, token=token, account_id=account,
+                                tunnel_id=None if account and account == values["account_id"] else "")
+            return "API-nøglen virker. " + ("Fortsæt med trin 2." if account else "Vælg konto i trin 2.")
+        if not values["token"]:
+            raise ValueError("Gør trin 1 (API-nøgle) færdigt først.")
+        setup = hosting.CloudflareSetup(values["token"])
+        if step == "account":
+            account_id = req.field("account_id", limit=100)
+            if account_id not in {a["id"] for a in setup.accounts()}:
+                raise ValueError("Ukendt konto.")
+            hosting.save_values(backup_dir, account_id=account_id,
+                                tunnel_id=None if account_id == values["account_id"] else "")
+            return "Kontoen er valgt."
+        account_id = values["account_id"]
+        if not account_id:
+            raise ValueError("Vælg en konto i trin 2 først.")
+        if step == "tunnel":
+            tunnel_id = req.field("tunnel_id", limit=100)
+            tunnel = next((t for t in setup.tunnels(account_id) if t["id"] == tunnel_id), None)
+            if tunnel is None:
+                raise ValueError("Ukendt tunnel.")
+            if not tunnel["remote_config"]:
+                raise ValueError("Den tunnel styres lokalt med en config-fil og kan ikke bruges. Opret en ny tunnel.")
+            hosting.save_values(backup_dir, tunnel_id=tunnel_id)
+            return f"Tunnelen ‘{tunnel['name']}’ er valgt."
+        if step == "create_tunnel":
+            tunnel = setup.create_tunnel(account_id)
+            hosting.save_values(backup_dir, tunnel_id=tunnel["id"])
+            return f"Tunnelen ‘{tunnel['name']}’ er oprettet. Forbind nu denne PC i trin 3."
+        if step == "connect":
+            if not values["tunnel_id"]:
+                raise ValueError("Vælg eller opret en tunnel i trin 2 først.")
+            if os.name != "nt":
+                raise ValueError("Automatisk installation findes kun til Windows. Følg vejledningen under ‘Gør det "
+                                 "selv i stedet’.")
+            hosting.install_connector(setup.tunnel_token(account_id, values["tunnel_id"]))
+            return ("Windows beder nu om administrator-tilladelse i et nyt vindue. Når vinduet skriver OK, klik "
+                    "‘Tjek igen’.")
+        raise ValueError("Ukendt trin.")
+
+    return act("/settings/hosting", run)
 
 
 def settings_updates(req: Request) -> Response:
@@ -468,30 +674,5 @@ def settings_post(req: Request) -> Response:
         return act("/settings", lambda: s.set_schedule_interval(req.field("schedule_id"), req.field("minutes"),
                                                                 actor=actor(req)))
     if target == "hosting":
-        def save_hosting():
-            account_id = req.field("account_id", limit=100).strip()
-            tunnel_id = req.field("tunnel_id", limit=100).strip()
-            api_token = req.field("api_token", limit=1000).strip()
-            if not account_id or not tunnel_id:
-                raise ValueError("Account ID and Tunnel ID are required")
-            
-            from pathlib import Path
-            dotenv_file = s.settings.backup_dir / ".env.cloudflare" if s.settings.backup_dir else Path.home() / ".event-universe" / ".env.cloudflare"
-            dotenv_file.parent.mkdir(parents=True, exist_ok=True)
-            
-            lines = [
-                f"EVENT_UNIVERSE_CF_ACCOUNT_ID={account_id}\n",
-                f"EVENT_UNIVERSE_CF_TUNNEL_ID={tunnel_id}\n",
-            ]
-            if api_token:
-                lines.append(f"EVENT_UNIVERSE_CF_API_TOKEN={api_token}\n")
-            
-            dotenv_file.write_text("".join(lines), encoding="utf-8")
-            
-            msg = f"Cloudflare account={account_id}, tunnel={tunnel_id}"
-            if api_token:
-                msg += " (API token updated)"
-            msg += f" (saved to {dotenv_file})"
-            return msg
-        return act("/settings/hosting", save_hosting)
+        return _hosting_post(req)
     return Response.redirect("/settings", error="unknown setting")

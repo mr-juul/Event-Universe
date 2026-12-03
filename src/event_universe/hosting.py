@@ -7,23 +7,33 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import subprocess
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 API = "https://api.cloudflare.com/client/v4"
 PUBLIC_SERVICE = "http://127.0.0.1:8800"
 ENV_TOKEN, ENV_ACCOUNT, ENV_TUNNEL = ("EVENT_UNIVERSE_CF_API_TOKEN", "EVENT_UNIVERSE_CF_ACCOUNT_ID",
                                       "EVENT_UNIVERSE_CF_TUNNEL_ID")
+TUNNEL_NAME = "event-universe"
+CONNECTOR_URL = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
+_SCRIPT_PREFIX = "event-universe-cloudflared-"
+
+
+def settings_file(backup_dir: Path | None = None) -> Path:
+    """Where the setup wizard keeps the Cloudflare values (environment variables always take precedence)."""
+    return backup_dir / ".env.cloudflare" if backup_dir else Path.home() / ".event-universe" / ".env.cloudflare"
 
 
 def _load_dotenv(path: Path | None = None) -> dict[str, str]:
     """Load .env.cloudflare if it exists (for backup_dir or home)."""
-    if path is None:
-        path = Path.home() / ".event-universe" / ".env.cloudflare"
+    path = path or settings_file()
     if not path.exists():
         return {}
     vars = {}
@@ -33,6 +43,41 @@ def _load_dotenv(path: Path | None = None) -> dict[str, str]:
             key, _, value = line.partition("=")
             vars[key.strip()] = value.strip()
     return vars
+
+
+def current_values(env: Mapping[str, str] | None = None, backup_dir: Path | None = None) -> dict[str, str]:
+    """token, account_id and tunnel_id as far as they are known (each may be empty)."""
+    env = os.environ if env is None else env
+    saved = _load_dotenv(settings_file(backup_dir))
+    return {key: (env.get(name) or saved.get(name) or "").strip()
+            for key, name in (("token", ENV_TOKEN), ("account_id", ENV_ACCOUNT), ("tunnel_id", ENV_TUNNEL))}
+
+
+def save_values(backup_dir: Path | None = None, **values: str | None) -> Path:
+    """Merge values (token, account_id, tunnel_id) into the settings file; None keeps, "" removes a value."""
+    names = {"token": ENV_TOKEN, "account_id": ENV_ACCOUNT, "tunnel_id": ENV_TUNNEL}
+    path = settings_file(backup_dir)
+    data = _load_dotenv(path)
+    for key, value in values.items():
+        if value is None:
+            continue
+        if any(c in value for c in "\r\n="):
+            raise HostingError("ugyldigt tegn i værdien")
+        if value:
+            data[names[key]] = value
+        else:
+            data.pop(names[key], None)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(f"{k}={v}\n" for k, v in data.items()), encoding="utf-8")
+    return path
+
+
+def forget_values(backup_dir: Path | None = None) -> bool:
+    path = settings_file(backup_dir)
+    if path.exists():
+        path.unlink()
+        return True
+    return False
 
 
 class HostingError(ValueError):
@@ -46,11 +91,9 @@ class CloudflareConfig:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None, backup_dir: Path | None = None) -> "CloudflareConfig | None":
-        env = os.environ if env is None else env
-        # Try environment variables first, then fall back to .env.cloudflare
-        dotenv = _load_dotenv(backup_dir / ".env.cloudflare" if backup_dir else None)
-        values = [(env.get(name) or dotenv.get(name) or "").strip() for name in (ENV_TOKEN, ENV_ACCOUNT, ENV_TUNNEL)]
-        return cls(*values) if all(values) else None
+        # Environment variables first, then the settings file written by the setup wizard.
+        values = current_values(env, backup_dir)
+        return cls(values["token"], values["account_id"], values["tunnel_id"]) if all(values.values()) else None
 
     @property
     def tunnel_target(self) -> str:
@@ -155,3 +198,117 @@ def publish_domain(domain: str, config: CloudflareConfig, *, backup_dir: Path | 
 def status(env: Mapping[str, str] | None = None, backup_dir: Path | None = None) -> str:
     """Dashboard text for the Cloudflare connection (no network call)."""
     return "Tilsluttet" if CloudflareConfig.from_env(env, backup_dir) else "Ikke tilsluttet"
+
+
+# -- setup wizard ------------------------------------------------------------------------------------------------
+
+class CloudflareSetup:
+    """The Cloudflare calls the setup wizard needs; only the API token has to be typed in, the rest is looked up."""
+
+    def __init__(self, token: str, transport: Transport | None = None) -> None:
+        self.client = CloudflareClient(CloudflareConfig(token, "", ""), transport)
+
+    def accounts(self) -> list[dict]:
+        found = self.client.call("GET", "/accounts?per_page=50") or []
+        if not found:
+            raise HostingError("API-nøglen virker, men har ikke adgang til nogen konto. Vælg din konto under "
+                               "'Account Resources' når nøglen oprettes.")
+        return [{"id": a["id"], "name": a.get("name") or a["id"]} for a in found]
+
+    def tunnels(self, account_id: str) -> list[dict]:
+        found = self.client.call("GET", f"/accounts/{quote(account_id)}/cfd_tunnel?is_deleted=false&per_page=100") or []
+        return [{"id": t["id"], "name": t.get("name") or t["id"], "status": t.get("status") or "inactive",
+                 "remote_config": bool(t.get("remote_config"))} for t in found]
+
+    def tunnel(self, account_id: str, tunnel_id: str) -> dict:
+        t = self.client.call("GET", f"/accounts/{quote(account_id)}/cfd_tunnel/{quote(tunnel_id)}") or {}
+        return {"id": t.get("id", tunnel_id), "name": t.get("name") or tunnel_id, "status": t.get("status") or "inactive",
+                "remote_config": bool(t.get("remote_config"))}
+
+    def create_tunnel(self, account_id: str, name: str = TUNNEL_NAME) -> dict:
+        """A tunnel managed from Cloudflare (needed for the automatic hostname rules), with a free name."""
+        taken = {t["name"] for t in self.tunnels(account_id)}
+        candidate, n = name, 1
+        while candidate in taken:
+            n += 1
+            candidate = f"{name}-{n}"
+        t = self.client.call("POST", f"/accounts/{quote(account_id)}/cfd_tunnel",
+                             {"name": candidate, "config_src": "cloudflare"})
+        return {"id": t["id"], "name": t.get("name") or candidate, "status": t.get("status") or "inactive",
+                "remote_config": True}
+
+    def tunnel_token(self, account_id: str, tunnel_id: str) -> str:
+        token = self.client.call("GET", f"/accounts/{quote(account_id)}/cfd_tunnel/{quote(tunnel_id)}/token")
+        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9+/=_-]{20,}", token):
+            raise HostingError("Cloudflare returnerede ikke en brugbar tunnel-nøgle.")
+        return token
+
+    def zones(self, account_id: str) -> list[dict]:
+        found = self.client.call("GET", "/zones?" + urlencode({"account.id": account_id, "per_page": 50})) or []
+        return [{"name": z["name"], "status": z.get("status") or "", "name_servers": z.get("name_servers") or []}
+                for z in found]
+
+
+def zone_for(domain: str, zones: list[dict]) -> dict | None:
+    """The zone that contains the domain (longest matching suffix), if the account has it."""
+    labels = domain.lower().split(".")
+    by_name = {z["name"].lower(): z for z in zones}
+    return next((by_name[".".join(labels[i:])] for i in range(len(labels) - 1) if ".".join(labels[i:]) in by_name),
+                None)
+
+
+def connector_script(tunnel_token: str) -> str:
+    """PowerShell (run as administrator) that installs cloudflared as a Windows service for the tunnel. It refuses
+    to replace an existing cloudflared service, which may be serving another tunnel."""
+    if not re.fullmatch(r"[A-Za-z0-9+/=_-]{20,}", tunnel_token):
+        raise HostingError("ugyldig tunnel-nøgle")
+    return "\r\n".join([
+        "$ErrorActionPreference = 'Continue'",
+        "Write-Host 'Event Universe - Cloudflare-forbindelse' -ForegroundColor Cyan",
+        "try {",
+        "  if (Get-Service -Name cloudflared -ErrorAction SilentlyContinue) {",
+        "    Write-Host 'Der koerer allerede en cloudflared-tjeneste paa denne PC. Den er ikke aendret.' -ForegroundColor Yellow",
+        "    Write-Host 'Vaelg den tunnel, den koerer, i guiden - eller fjern den foerst med: cloudflared service uninstall'",
+        "    return",
+        "  }",
+        "  $exe = $null",
+        "  $found = Get-Command cloudflared -ErrorAction SilentlyContinue",
+        "  if ($found) { $exe = $found.Source }",
+        "  foreach ($p in @(\"$env:ProgramFiles\\cloudflared\\cloudflared.exe\", \"${env:ProgramFiles(x86)}\\cloudflared\\cloudflared.exe\")) {",
+        "    if (-not $exe -and (Test-Path $p)) { $exe = $p }",
+        "  }",
+        "  if (-not $exe) {",
+        "    $exe = \"$env:ProgramFiles\\cloudflared\\cloudflared.exe\"",
+        "    New-Item -ItemType Directory -Force -Path (Split-Path $exe) | Out-Null",
+        "    Write-Host 'Henter cloudflared ...'",
+        "    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12",
+        f"    Invoke-WebRequest -Uri '{CONNECTOR_URL}' -OutFile $exe -UseBasicParsing",
+        "  }",
+        f"  & $exe service install '{tunnel_token}'",
+        "  if ($LASTEXITCODE -eq 0) {",
+        "    Write-Host 'OK - forbindelsen er installeret og starter automatisk med Windows.' -ForegroundColor Green",
+        "    Write-Host 'Gaa tilbage til Event Universe i browseren og klik \"Tjek igen\". Du kan lukke dette vindue.'",
+        "  } else { Write-Host \"FEJL: cloudflared afsluttede med kode $LASTEXITCODE\" -ForegroundColor Red }",
+        "} catch { Write-Host \"FEJL: $_\" -ForegroundColor Red }",
+        "finally { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue }",
+        "",
+    ])
+
+
+def install_connector(tunnel_token: str, launch: Callable[[list[str]], Any] | None = None) -> Path:
+    """Writes the connector script to a private temporary file (it deletes itself) and opens it in an elevated
+    PowerShell window; Windows asks the person at the PC for permission. Returns the script path."""
+    script = connector_script(tunnel_token)
+    folder = Path(tempfile.gettempdir())
+    for stale in folder.glob(_SCRIPT_PREFIX + "*.ps1"):  # left behind when the permission prompt was declined
+        stale.unlink(missing_ok=True)
+    handle, name = tempfile.mkstemp(prefix=_SCRIPT_PREFIX, suffix=".ps1")
+    with os.fdopen(handle, "w", encoding="utf-8-sig", newline="") as out:
+        out.write(script)
+    path = Path(name)
+    quoted = str(path).replace("'", "''")
+    command = ["powershell", "-NoProfile", "-Command",
+               "Start-Process powershell -Verb RunAs -ArgumentList "
+               f"'-NoProfile','-ExecutionPolicy','Bypass','-NoExit','-File','\"{quoted}\"'"]
+    (launch or subprocess.Popen)(command)
+    return path
