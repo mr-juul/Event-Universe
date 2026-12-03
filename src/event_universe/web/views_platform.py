@@ -14,6 +14,7 @@ from .http import HTTPError, Request, Response
 from .services import ServiceError
 from .ui import h
 from .. import design_system as ds, design_tokens as dt, geography, hosting, site_config as sc, site_engine
+from .. import site_design
 from .. import site_management as sm
 from ..sites import SiteError, SiteRegistry
 
@@ -233,7 +234,11 @@ def sites_post(req: Request) -> Response:
                 SiteRegistry(_conn(req)).set_identity(site.site_id, name=data["name"] or site.domain,
                                                       city=data["city"], actor=actor(req), now=cc(req).clock())
             _apply_site_profile(req, site.site_id, data["brand_name"], data["local_hints"])
-            return message
+            try:
+                styled = site_design.apply(_conn(req), site_id=site.site_id)
+            except (sc.ConfigError, ValueError) as exc:
+                return f"{message} · husstilen blev ikke sat ({exc}); Site Design-agenten prøver igen"
+            return message + (" · husstil (EventCPH-design) sat" if styled else "")
         return act("/sites", add)
     return act("/sites", lambda: cc(req).site_action(action, data, actor=actor(req)))
 
@@ -365,11 +370,13 @@ def _mercator(lat: float, lon: float) -> tuple[float, float]:
     return (lon + 180) / 360, (1 - math.log(math.tan(math.radians(lat)) + 1 / math.cos(math.radians(lat))) / math.pi) / 2
 
 
-def static_map(data: dict, selected: str | None, width: int = 900, height: int = 620) -> str:
-    """Server-rendered Web Mercator map (works without JavaScript): coverage outlines, centers, venues, events and a
-    latitude/longitude grid. The interactive map (app.js) replaces it in the browser."""
+def static_map(data: dict, selected: str | None, width: int = 900, height: int = 620,
+               basemap: dict | None = None) -> str:
+    """Server-rendered Web Mercator map (works without JavaScript): the offline map of Denmark, coverage outlines,
+    centers, venues, events and a latitude/longitude grid. The interactive map (app.js) replaces it in the browser."""
+    basemap = geography.basemap() if basemap is None else basemap
     sites = data["sites"]
-    points = [p for s in sites for p in s["outline"]] or [[10.0, 55.0], [13.0, 57.0]]
+    points = [p for s in sites for p in s["outline"]] or [[8.0, 54.5], [15.2, 57.8]]
     xs, ys = zip(*(_mercator(lat, lon) for lon, lat in points))
     pad = 0.08 * max(max(xs) - min(xs), max(ys) - min(ys), 1e-4)
     x0, x1, y0, y1 = min(xs) - pad, max(xs) + pad, min(ys) - pad, max(ys) + pad
@@ -382,6 +389,14 @@ def static_map(data: dict, selected: str | None, width: int = 900, height: int =
 
     parts = [f'<svg class="geo-static" viewBox="0 0 {width} {height}" role="img" '
              f'aria-label="Map of site coverage areas">', f'<rect class="geo-sea" width="{width}" height="{height}"/>']
+    for cls, rings in (("geo-neighbour", basemap["neighbours"]), ("geo-land", basemap["land"])):
+        for ring in rings:
+            pts = " ".join(f"{a:.1f},{b:.1f}" for a, b in (xy(lat_, lon_) for lon_, lat_ in ring))
+            parts.append(f'<polygon class="{cls}" points="{pts}"/>')
+    for t in basemap["towns"]:
+        x, y = xy(t["lat"], t["lon"])
+        parts.append(f'<circle class="geo-town" cx="{x:.1f}" cy="{y:.1f}" r="2"/>'
+                     f'<text class="geo-town-label" x="{x + 4:.1f}" y="{y + 3:.1f}">{h(t["name"])}</text>')
     lon_min, lat_max = (x0 * 360 - 180), math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * y0))))
     lon_max, lat_min = (x1 * 360 - 180), math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * y1))))
     step = 0.5 if lon_max - lon_min < 6 else 1.0
@@ -469,16 +484,17 @@ def geography_page(req: Request) -> Response:
     site = next((s for s in data["sites"] if s["id"] == selected), None)
     tiles = _tiles(req)
     payload = {"sites": data["sites"], "events": data["events"], "venues": data["venues"], "selected": selected,
-               "tiles": tiles, "editable": bool(site and can(req, "admin") and site["kind"] == "radius")}
+               "tiles": tiles, "basemap": geography.basemap(),
+               "editable": bool(site and can(req, "admin") and site["kind"] == "radius")}
     blob = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
     legend = ('<div class="legend small geo-legend"><span><i class="geo-key area"></i>coverage area</span>'
               '<span><i class="geo-key event"></i>event</span><span><i class="geo-key multi"></i>event on several sites'
               '</span><span><i class="geo-key uncovered"></i>not covered by any active site</span>'
               '<span><i class="geo-key venue"></i>venue</span></div>')
     basemap = (f'<p class="small muted">Base map: {h(tiles["attribution"] or tiles["url"].split("/")[2])}</p>' if tiles
-               else '<p class="small muted">No base map is loaded: tiles come from a third-party service and need your '
-                    "approval (EVENT_UNIVERSE_MAP_TILES). Positions, distances and areas are exact (Web Mercator, "
-                    "geodesic circles).</p>")
+               else '<p class="small muted">Kort over Danmark: Natural Earth (public domain), indbygget og uden '
+                    "eksterne kald. Byer er omtrentlige centre. Positioner, afstande og områder er præcise (Web "
+                    "Mercator, geodætiske cirkler). Scroll for at zoome, træk for at flytte.</p>")
     map_html = (f'<div class="geo-map" data-geomap>{static_map(data, selected)}</div>'
                 f'<script type="application/json" id="geo-data">{blob}</script>{legend}{basemap}')
     panel = ""

@@ -342,9 +342,16 @@ intrinsically responsive — horizontal cards, galleries, category tiles, filter
 
 | Version | Status | Token set | Components | Meaning |
 |---|---|---|---|---|
-| 1.0 | stable | legacy | 1.0 | Default for every site |
+| 1.0 | stable | legacy | 1.0 | Code default (sites the Site Design agent has not reached yet) |
 | 1.1 | preview | legacy | event card 1.1 | Staged rollout example |
-| 2.0 | **development** | editorial | 2.0 | Style guide only; cannot be selected |
+| 2.0 | **stable** (2026-12-03) | editorial | 2.0 | The house style on every site: public pages in `public/editorial_pages.py`, set globally by the Site Design agent |
+
+Update 2026-12-03: design 2.0 is released as the house style (the EventCPH D2.1 design with accent `#234fdb`). The
+public pages (front page, listing, weekend, event, articles, article, information pages, 404) are composed from the
+editorial components in `public/editorial_pages.py`, following the D2.1 mockups; `/assets/editorial.css` serves
+`editorial.css` plus the page compositions in `editorial-pages.css` (tokens only). The code default stays 1.0, so
+the move is an ordinary global configuration revision made by the Site Design agent (`site_design.py`) and can be
+rolled back in Site configuration.
 
 - New status `development`: shown in the style guide, refused by `validate_design`, hidden from the Control Center
   design form (`SELECTABLE_STATUSES = stable, preview`).

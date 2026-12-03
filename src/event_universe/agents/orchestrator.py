@@ -55,7 +55,15 @@ PLANS: dict[str, list[tuple[str, str, str, list[str], str]]] = {
     "operations_review": [
         ("review", "operations_review", "platform-director", [], "Operational health summary"),
     ],
+    "geo_distribution": [
+        ("distribute", "distribute_events", "geo-distribution", [], "Place upcoming events on the right sites"),
+    ],
+    "site_design": [
+        ("design", "design_sites", "site-design", [], "Keep every site on the house style"),
+    ],
 }
+# Platform maintenance that runs on a clock instead of an event: (workflow, subject type, subject, every N hours).
+PERIODIC = (("geo_distribution", "sites", "all", 1), ("site_design", "sites", "all", 6))
 
 
 class OrchestratorError(ValueError):
@@ -188,6 +196,10 @@ class Orchestrator:
             return {"research": {"event_ids": json.loads(opportunity["event_ids_json"]), "ttl_days": ttl,
                                  "purpose": "story"},
                     "draft": base, "images": base, "seo": base, "geo": base, "review": base}, None
+        if workflow_type == "geo_distribution":
+            return {"distribute": {}}, None
+        if workflow_type == "site_design":
+            return {"design": {} if subject_id == "all" else {"site_id": subject_id}}, None
         return {"review": {"window_hours": 24}}, None
 
     def _add_task(self, workflow_id: str, step: str, task_type: str, agent_id: str, deps: list[str],
@@ -662,15 +674,31 @@ class Orchestrator:
             superseded += 1
         return superseded
 
+    def ensure_periodic(self, now: datetime | None = None) -> list[str]:
+        """Start each periodic maintenance workflow once per period, and never while the previous one still runs."""
+        now_dt = now or self.clock()
+        started = []
+        for workflow_type, subject_type, subject, hours in PERIODIC:
+            if self.conn.execute("SELECT 1 FROM workflows WHERE workflow_type = ? AND status IN ('running', "
+                                 "'waiting')", (workflow_type,)).fetchone():
+                continue
+            bucket = f"{now_dt.date().isoformat()}T{now_dt.hour // hours * hours:02d}"
+            workflow_id, created = self.start_workflow(workflow_type, subject_type, subject, subject_hash=bucket,
+                                                       trigger="periodic", priority=110, now=now_dt)
+            if created:
+                started.append(workflow_id)
+        return started
+
     def cycle(self, now: datetime | None = None) -> dict[str, Any]:
         now_dt = now or self.clock()
         notifications = self.consume_notifications(limit=int(self.settings.get("max_new_workflows_per_cycle")),
                                                    now=now_dt)
         daily = self.ensure_daily(now_dt)
+        periodic = self.ensure_periodic(now_dt)
         expired = ResearchService(self.conn).expire(now_dt)
         result = self.run(now=now)
-        return {"notifications": notifications, "daily_workflows": len(daily), "research_expired": expired,
-                **{k: v for k, v in result.items() if k != "tasks"}}
+        return {"notifications": notifications, "daily_workflows": len(daily), "periodic_workflows": len(periodic),
+                "research_expired": expired, **{k: v for k, v in result.items() if k != "tasks"}}
 
 
 def _refs(data: dict) -> list[str]:

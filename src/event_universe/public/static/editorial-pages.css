@@ -1,0 +1,7 @@
+/* Page compositions of the public 2.0 pages (public/editorial_pages.py): spacing between composed blocks, the
+   pager and the preview bar. Like editorial.css it uses design tokens only. */
+.ed-page-gap { margin-top: var(--eu-space-7); }
+.ed-page-after { margin-top: var(--eu-space-7); }
+.ed-page-after .ed-search { flex: 1 1 18rem; }
+.ed-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--eu-space-3); margin-top: var(--eu-space-7); padding-top: var(--eu-space-4); border-top: var(--eu-border-hairline) solid var(--eu-color-rule); }
+.ed-preview-bar { padding: var(--eu-space-2) var(--eu-space-gutter); background: var(--eu-color-accent); color: var(--eu-color-on-accent); text-align: center; font-size: var(--eu-font-size-label); line-height: var(--eu-line-height-label); letter-spacing: var(--eu-letter-spacing-label); font-weight: var(--eu-font-weight-label); text-transform: uppercase; }

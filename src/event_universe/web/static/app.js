@@ -173,11 +173,30 @@
     }
   }
 
+  function drawLand(layer) {
+    var map = data.basemap;
+    if (!map) { return; }
+    [["geo-neighbour", map.neighbours || []], ["geo-land", map.land || []]].forEach(function (group) {
+      group[1].forEach(function (ring) { el("path", { d: path(ring), "class": group[0] }, layer); });
+    });
+  }
+  function drawTowns(layer) {
+    if (!data.basemap) { return; }
+    data.basemap.towns.forEach(function (t) {
+      var p = toScreen(t.lat, t.lon);
+      if (p[0] < -50 || p[0] > W + 50 || p[1] < -20 || p[1] > H + 20) { return; }
+      el("circle", { cx: p[0], cy: p[1], r: 2, "class": "geo-town" }, layer);
+      el("text", { x: p[0] + 4, y: p[1] + 3, "class": "geo-town-label" }, layer).textContent = t.name;
+    });
+  }
+
   function draw() {
     while (svg.firstChild) { svg.removeChild(svg.firstChild); }
     el("rect", { "class": "geo-sea", width: W, height: H }, svg);
+    var land = el("g", {}, svg); drawLand(land);
     var base = el("g", {}, svg); drawTiles(base);
     var grid = el("g", {}, svg); drawGrid(grid);
+    var towns = el("g", {}, svg); drawTowns(towns);
     data.sites.forEach(function (s) {
       var area = el("path", { d: path(s.outline), fill: s.color, stroke: s.color,
         "class": "geo-area" + (s.active ? "" : " inactive") + (selected && s.id === selected.id ? " selected" : "") }, svg);

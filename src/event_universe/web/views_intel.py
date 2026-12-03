@@ -313,8 +313,13 @@ def _mini_map(sites: list[dict], points: list[tuple[str, float, float, str, str]
         return size / 2 + (lon - lon0) * kx * scale, size / 2 - (lat - lat0) * 110.57 * scale
 
     tiles_data = json.dumps(OSM_TILES)
+    from .. import geography
+    coast = "".join(
+        '<polygon class="coastline" points="' + " ".join(f"{a:.1f},{b:.1f}" for a, b in (xy(la, lo) for lo, la in ring))
+        + '"/>' for ring in geography.basemap()["land"])
     parts = [f'<div class="geo-container" data-coverage-map>',
              f'<svg class="map" viewBox="0 0 {size} {size}" role="img" aria-label="map of {h(site["domain"])}">',
+             coast,
              f'<circle class="radius" cx="{size / 2}" cy="{size / 2}" r="{radius * scale:.1f}"/>',
              f'<circle class="center" cx="{size / 2}" cy="{size / 2}" r="3"/>',
              f'<text x="{size / 2 + 6}" y="{size / 2 - 6}">{h(site["domain"])} · {radius:g} km</text>']

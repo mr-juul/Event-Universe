@@ -81,6 +81,8 @@ def _parser() -> argparse.ArgumentParser:
     demo.add_argument("--replace", action="store_true", help="rebuild an existing demo database")
     for name in ("enable", "disable"):
         site.add_parser(name).add_argument("site", help="site id or domain")
+    style = site.add_parser("style", help="house style (EventCPH design) of every site: report, --apply to fix")
+    style.add_argument("--apply", action="store_true", help="bring every site onto the house style (versioned)")
 
     distribute = commands.add_parser("distribute", help="recalculate event-site relationships")
     distribute.add_argument("--site", help="site id or domain; default all sites")
@@ -324,6 +326,10 @@ def _run(args: argparse.Namespace, conn: sqlite3.Connection, settings: Settings,
         if args.site_command == "demo-db":
             from .public import demo
             return demo.build(settings.database_path, args.output, replace=args.replace)
+        if args.site_command == "style":
+            from . import site_design
+            changes = site_design.apply(conn) if args.apply else []
+            return {"changes": changes, **site_design.summary(site_design.audit(conn))}
         if args.site_command == "serve":
             from .public.app import PublicEngine
             from .public.server import serve

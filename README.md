@@ -54,6 +54,21 @@ Luk det sorte vindue for at stoppe systemet. Alt kører kun på din egen maskine
 
 Websites er kun online, mens Event Universe kører, og PC'en er tændt. Control Center gøres aldrig offentligt.
 
+## Design, agenter og geografi
+
+- **Husstil på alle sites:** alle sites bruger EventCPH-designet (redaktionelt design 2.0: mørk topbjælke, stor
+  forside-hero med "I aften og i morgen", blå genvejsbjælke, plakatkort, dagkolonner og agenda). Når et site
+  oprettes, sætter **Site Design-agenten** det op med det samme (design, accentfarve, logo-tekst og tagline), og den
+  retter løbende sites, der afviger. Alle ændringer er almindelige versioner under *Site configuration* og kan rulles
+  tilbage. Status og manuel kørsel: `python -m event_universe site style` (`--apply` retter).
+- **Geografi-agenten** sørger for, at hundredvis af indlæste events havner på de rigtige sites: den genberegner
+  koblingerne efter koordinater, placerer events uden koordinater efter deres by, og rapporterer events, der ikke
+  rammer noget site (huller i dækningen).
+- **Agenterne kører automatisk** hvert 5. minut, mens systemet er startet (START.cmd / genvejen). Se dem under
+  *Agents*, *Tasks* og *Workflows* i Control Center.
+- **Danmarkskort:** *Geography* viser et rigtigt kort over Danmark (indbygget, ingen eksterne kald) med sites,
+  radius, events og byer. Træk i centrum eller kanten for at ændre et sites dækning.
+
 ## Data og backup
 
 Alt, der er dit, ligger i mappen `var\` (database, backups, logfiler, medier). Den kommer aldrig med på GitHub.

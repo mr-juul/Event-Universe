@@ -93,6 +93,35 @@ class Distributor:
                 result.merge(self.for_site(row["site_id"], now))
         return result
 
+    def set_link(self, event_id: str, site_id: str, active: bool, distance_km: float, now: datetime | None = None
+                 ) -> bool:
+        """Link or unlink one event and site explicitly (town-level placement of events without coordinates).
+        Returns True when something changed; notifications are the same as for coordinate-based links."""
+        now_s = iso(now or utc_now())
+        with transaction(self.conn):
+            link = self.conn.execute("SELECT * FROM event_site_links WHERE event_id = ? AND site_id = ?",
+                                     (event_id, site_id)).fetchone()
+            if active and link is None:
+                version = 1
+                self.conn.execute(
+                    "INSERT INTO event_site_links(event_id, site_id, distance_km, active, link_version, linked_at, "
+                    "updated_at) VALUES (?, ?, ?, 1, 1, ?, ?)", (event_id, site_id, distance_km, now_s, now_s))
+            elif active and not link["active"]:
+                version = link["link_version"] + 1
+                self.conn.execute(
+                    "UPDATE event_site_links SET active = 1, distance_km = ?, link_version = ?, linked_at = ?, "
+                    "unlinked_at = NULL, updated_at = ? WHERE event_id = ? AND site_id = ?",
+                    (distance_km, version, now_s, now_s, event_id, site_id))
+            elif not active and link is not None and link["active"]:
+                version = link["link_version"] + 1
+                self.conn.execute(
+                    "UPDATE event_site_links SET active = 0, link_version = ?, unlinked_at = ?, updated_at = ? "
+                    "WHERE event_id = ? AND site_id = ?", (version, now_s, now_s, event_id, site_id))
+            else:
+                return False
+            self._notify("event_site_linked" if active else "event_site_unlinked", event_id, site_id, version, now_s)
+        return True
+
     def _apply(self, event: sqlite3.Row, site: sqlite3.Row, now_s: str,
                result: DistributionResult) -> None:
         if event["latitude"] is None:

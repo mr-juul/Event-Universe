@@ -122,7 +122,8 @@ def design_system_card(req: Request, site, brand_eff: dict, base: str) -> str:
              f'<li>{ui.ext_link(base + "/_design?tokens=defaults", "Style guide with global defaults")}</li>')
     accent_note = ""
     current = styleguide.legacy_accent(brand_eff["data"]) if brand_eff["sources"].get("colors.primary") else None
-    if current and "tokens.color.accent" not in brand_eff["sources"] and current != resolved.values["color.accent"]:
+    own_accent = brand_eff["sources"].get("tokens.color.accent") == f"site:{site.site_id}"
+    if current and not own_accent and current != resolved.values["color.accent"]:
         keeps = not dt.resolve(dt.EDITORIAL_VERSION, {"tokens": {"color.accent": current}}).problems
         accent_note = (f'<div class="small">{ui.badge("brand colour", "warn")} Design {dt.EDITORIAL_VERSION} would use '
                        f'the global accent {swatch(resolved.values["color.accent"])}{h(resolved.values["color.accent"])}'
@@ -131,10 +132,14 @@ def design_system_card(req: Request, site, brand_eff: dict, base: str) -> str:
                           f'</code> before the site moves to {dt.EDITORIAL_VERSION}.' if keeps else
                           "That colour does not meet the editorial contrast rules; choose an accessible accent.")
                        + f' {ui.ext_link(base + "/_design?accent=legacy", "Preview it")}</div>')
+    design = sc.ConfigStore(cc(req).conn).effective(site.site_id, "design")["data"]["version"]
+    in_use = ds.token_set(design) == "editorial"
     return ui.card(
         f"Design system {dt.EDITORIAL_VERSION} (editorial)",
-        ui.kv([("Status", ui.badge(version["status"], "warn") + ' <span class="small muted">style guide only; the '
-                          "site keeps its current design version</span>"),
+        ui.kv([("Status", ui.badge("in use" if in_use else version["status"], "ok" if in_use else "warn")
+                + ' <span class="small muted">'
+                + ("the house style (EventCPH design) on this site" if in_use else
+                   "released; the Site Design agent moves this site to the house style") + "</span>"),
                ("Style guide", ui.badge(f"HTTP {status}", "ok" if status == 200 else "bad")
                 + f'<ul class="list">{links}</ul>'),
                ("Checks", findings + accent_note)])

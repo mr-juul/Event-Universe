@@ -9,6 +9,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 import webbrowser
 from pathlib import Path
@@ -16,6 +17,21 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CONTROL_CENTER = ("127.0.0.1", 8765)
 WEBSITES = ("127.0.0.1", 8800)
+SCHEDULER_MINUTES = 5
+
+
+def scheduler_loop(stop: threading.Event, env: dict) -> None:
+    """One scheduler cycle (ingestion and agent schedules that are due) every few minutes while the system runs.
+    tools/scheduled_run.py holds a single-instance lock, so a Windows scheduled task can run alongside safely."""
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    delay = 60  # the first cycle a minute after start, then every SCHEDULER_MINUTES
+    while not stop.wait(delay):
+        delay = SCHEDULER_MINUTES * 60
+        try:
+            subprocess.run([sys.executable, str(ROOT / "tools" / "scheduled_run.py")], cwd=ROOT, env=env,
+                           creationflags=flags, timeout=30 * 60)
+        except (OSError, subprocess.SubprocessError):
+            pass
 
 
 def listening(address: tuple[str, int]) -> bool:
@@ -58,12 +74,15 @@ def main() -> int:
     print("  ==================================================")
     print()
     webbrowser.open(url)
+    stop = threading.Event()
+    threading.Thread(target=scheduler_loop, args=(stop, env), daemon=True).start()
     try:
         while processes[0].poll() is None:
             time.sleep(1)
     except KeyboardInterrupt:
         pass
     finally:
+        stop.set()
         for process in processes:
             if process.poll() is None:
                 process.terminate()

@@ -521,6 +521,44 @@ def settings_read(env: ToolEnv) -> dict:
     return env.settings.all()
 
 
+# -- geographic distribution and site design (platform maintenance) ------------------------------------------------
+
+@tool("distribution.refresh")
+def distribution_refresh(env: ToolEnv) -> dict:
+    from .. import placement
+    return placement.refresh(env.conn, now=env.now)
+
+
+@tool("distribution.place_by_town")
+def distribution_place_by_town(env: ToolEnv, limit: int = 2000) -> dict:
+    from .. import placement
+    return placement.place_by_town(env.conn, now=env.now, limit=max(1, min(int(limit), 5000)))
+
+
+@tool("distribution.unplaced")
+def distribution_unplaced(env: ToolEnv, limit: int = 2000) -> dict:
+    from .. import placement
+    return placement.unplaced(env.conn, today=env.now.date(), limit=max(1, min(int(limit), 5000)))
+
+
+@tool("distribution.coverage")
+def distribution_coverage(env: ToolEnv) -> list[dict]:
+    from .. import placement
+    return placement.site_counts(env.conn, today=env.now.date())
+
+
+@tool("design.audit")
+def design_audit(env: ToolEnv) -> dict:
+    from .. import site_design
+    return site_design.audit(env.conn, today=env.now.date())
+
+
+@tool("design.apply")
+def design_apply(env: ToolEnv, site_id: str | None = None) -> list[str]:
+    from .. import site_design
+    return site_design.apply(env.conn, site_id=site_id, today=env.now.date())
+
+
 class ToolBox:
     """The only gateway between an agent and the system for one run."""
 

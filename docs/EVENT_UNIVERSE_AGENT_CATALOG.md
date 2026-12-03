@@ -23,6 +23,20 @@ optional model and credit cap) and enabled status.
 | `seo` | seo | deterministic | seo_review | Headline length and entity, meta description, structure, search intent, internal link candidates, slug; metadata proposal only. | — |
 | `geo` | geo | deterministic | geo_review | Entity coverage, direct answers (when/where), source attribution, factual consistency, schema.org `Event` JSON-LD from verified facts only. | — |
 | `editor-in-chief` | editorial quality | ai_optional | editorial_review | Mandatory checks (unsupported claims, dates, times, venue names, duplicates, sources, image rights, clichés/repetition, popularity, process language, editorial value); actionable feedback; bounded revisions; stalled revisions to the unresolved queue; independent of the author. | A stricter second opinion only; AI can never approve over failed checks. |
+| `geo-distribution` | distribution | deterministic | distribute_events (hourly) | Full coordinate-based recalculation of event-site links after bulk imports; town-level placement of events without coordinates (town centre from `data/dk_towns.json`, only for known towns); removes town placements that no longer fit; reports events outside every site by nearest town (coverage gaps) and active sites without events. Never changes event data. | — |
+| `site-design` | design | deterministic | design_sites (every 6 hours, and when a site is created) | Keeps every site on the house style (design 2.0, the EventCPH D2.1 design, accent `#234fdb`): global design and accent, removes site design overrides and colour tokens that fail the contrast rules, sets wordmark and tagline when missing; reports sites with too few approved images. Every change is a versioned configuration revision. | — |
+
+### Review 2026-12-03
+
+All agents were checked against what their implementation actually calls. Tools nothing uses were removed with
+their permissions (least privilege): `editorial-director` knowledge.write; `event-research` knowledge.read and
+venue.get; `event-enrichment` knowledge.read; `journalist` knowledge.read and research.get; `image-research`
+web.read_page (it works from stored research; web reads 6 → 0); `seo` content.related; `geo` event.get and
+venue.get; `editor-in-chief` content.similar, research.get and venue.get. The Editorial Director's tool-call
+limit went from 400 to 200. `geo` is renamed "GEO Agent (AI search)": it optimises drafts for generative search
+and is unrelated to geography, which is the new `geo-distribution` agent's job. Periodic workflows
+(`geo_distribution`, `site_design`) start from the agent cycle; START.cmd runs a scheduler cycle every 5 minutes
+while the system is running.
 
 ## Versions in the local operational database (2026-11-13)
 

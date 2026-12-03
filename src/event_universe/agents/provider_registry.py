@@ -19,6 +19,7 @@ ROLE_OF_AGENT = {
     "event-research": "research", "event-enrichment": "enrichment", "journalist": "writing",
     "editor-in-chief": "editorial_review", "seo": "seo", "geo": "geo", "image-research": "image_research",
     "editorial-director": "planning", "trend-intelligence": "planning", "platform-director": "operations",
+    "geo-distribution": "operations", "site-design": "operations",
 }
 ROLES = ("research", "enrichment", "writing", "editorial_review", "seo", "geo", "image_research", "planning",
          "operations")

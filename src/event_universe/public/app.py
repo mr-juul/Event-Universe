@@ -27,7 +27,7 @@ from ..site_engine import SiteContext, context_for_site
 from ..site_management import advertising, legal, public_files, seo as seo_config
 from ..sites import SiteRegistry
 from ..media import public as media_public, store as media_store
-from . import cache as cache_mod, components as c, data, pages, seo, styleguide
+from . import cache as cache_mod, components as c, data, editorial_pages, pages, seo, styleguide
 
 _MEDIA_PATH = re.compile(r"^/media/([0-9a-f-]{36})/(thumb|card|hero|original)\.(webp|jpg|png)$")
 
@@ -64,6 +64,12 @@ def _asset_version(name: str = "site.css") -> str:
     return hashlib.sha256((STATIC / name).read_bytes()).hexdigest()[:12]
 
 
+def _editorial_css() -> str:
+    """The editorial component stylesheet plus the page compositions of the public 2.0 pages (both tokens only)."""
+    return ((STATIC / "editorial.css").read_text(encoding="utf-8") + "\n"
+            + (STATIC / "editorial-pages.css").read_text(encoding="utf-8"))
+
+
 def parse_host(raw: str, *, dev: bool) -> str | None:
     """Registered-domain candidate from a Host header, or None if it is malformed."""
     host = (raw or "").strip().lower()
@@ -86,6 +92,7 @@ class PublicEngine:
         self.settings, self.clock, self.dev_hosts, self.dev_port = settings, clock, dev_hosts, dev_port
         self.cache = page_cache or cache_mod.PageCache()
         self.asset_version = _asset_version()
+        self.editorial_version = hashlib.sha256(_editorial_css().encode("utf-8")).hexdigest()[:12]
 
     # -- WSGI ------------------------------------------------------------------------------------------------------
     def __call__(self, environ: dict, start_response: Callable):
@@ -186,6 +193,8 @@ class PublicEngine:
         if path == "/assets/site.css":
             return Page(body=(STATIC / "site.css").read_text(encoding="utf-8"), content_type="text/css; charset=utf-8",
                         max_age=31536000)
+        if path == "/assets/editorial.css":
+            return Page(body=_editorial_css(), content_type="text/css; charset=utf-8", max_age=31536000)
         if path == "/assets/theme.css":
             return Page(body=ds.theme_tokens_css(ctx.brand, ctx.design_version), content_type="text/css; charset=utf-8",
                         max_age=31536000)
@@ -253,7 +262,8 @@ class PublicEngine:
             if verification:
                 return Page(body=verification[0], content_type=verification[1], max_age=3600)
             info = self._info_document(ctx, path)
-            return pages.info_page(self, ctx, info, preview) if info else None
+            module = editorial_pages if self.editorial(ctx) else pages
+            return module.info_page(self, ctx, info, preview) if info else None
         except Exception:  # malformed configuration switches the feature off for this request
             LOGGER.exception("site management configuration error on %s %s", ctx.site.domain, path[:200])
             return None
@@ -355,17 +365,28 @@ class PublicEngine:
                 public, description=sm.identity.of(brand).get("description", ""),
                 email=ctx.settings.get("contact_email") or "", same_as=[u for _, u in sm.identity.social_links(brand)],
                 logo=seo.absolute(public.domain, logo) if logo else ""))
+        editorial = self.editorial(ctx)
+        sheets = ((f"/assets/editorial.css?v={self.editorial_version}", f"/assets/theme.css?v={theme_v}")
+                  if editorial else (f"/assets/site.css?v={self.asset_version}", f"/assets/theme.css?v={theme_v}"))
         head = seo.head(title=full_title, description=description, canonical=seo.base_url(public.domain) + path,
                         site_name=public.name, og_type=og_type,
                         image=seo.absolute(public.domain, image) if image else None,
                         noindex=not open_, robots=seo_config.robots_meta(ctx.seo) if open_ else None,
                         twitter_site=ctx.seo.get("twitter_site") or "",
-                        stylesheets=(f"/assets/site.css?v={self.asset_version}", f"/assets/theme.css?v={theme_v}"),
+                        stylesheets=sheets,
                         icon=f"/assets/logo.svg?v={theme_v}", theme_color=brand["colors"]["primary"],
                         structured=structured)
+        nav = self._nav(ctx)
+        if editorial:
+            banner = ('<div class="ed-preview-bar" role="status">Forhåndsvisning – siden er ikke offentlig</div>'
+                      if preview else "")
+            header_html, footer_html = editorial_pages.chrome(ctx, nav, active, local_date(self.clock()).year)
+            html = c.page(lang="da", head=head, banner=banner, design=ctx.design_version,
+                          body_class=f"ed images-{brand['image_style']}", header_html=header_html, main=main,
+                          footer_html=footer_html).replace('<a class="skip" ', '<a class="ed-skip" ', 1)
+            return Page(body=html)
         banner = ('<div class="preview-bar" role="status">Forhåndsvisning – siden er ikke offentlig</div>'
                   if preview else "")
-        nav = self._nav(ctx)
         layout = {**ds.BASE_BRAND["layout"], **(brand.get("layout") or {})}
         html = c.page(lang="da", head=head, banner=banner, design=ctx.design_version,
                       body_class=f"variant-{brand['variant']} images-{brand['image_style']} "
@@ -374,10 +395,17 @@ class PublicEngine:
                       footer_html=c.footer(ctx, nav, local_date(self.clock()).year))
         return Page(body=html)
 
+    @staticmethod
+    def editorial(ctx: SiteContext) -> bool:
+        """Sites on an editorial design version (2.x) get the editorial pages."""
+        return ds.token_set(ctx.design_version) == "editorial"
+
     def _not_found(self, ctx: SiteContext, preview: bool) -> Page:
         main = ('<section class="section"><div class="wrap narrow"><h1>Siden findes ikke</h1><p>Den side, du leder '
                 'efter, findes ikke eller er ikke længere tilgængelig.</p><p><a class="button" href="/events">Se '
                 'kommende events</a></p></div></section>')
+        if self.editorial(ctx):
+            main = editorial_pages.not_found_main()
         page = self._frame(ctx, title="Siden findes ikke", description="Siden findes ikke.", path="/", main=main,
                            preview=True)
         page.status, page.cacheable = 404, False
@@ -385,10 +413,15 @@ class PublicEngine:
 
     # -- pages -----------------------------------------------------------------------------------------------------
     def _home(self, conn, ctx: SiteContext, today: date, preview: bool) -> Page:
+        if self.editorial(ctx):
+            return editorial_pages.home(self, conn, ctx, today, preview)
         return pages.home(self, conn, ctx, today, preview)
 
     def _listing(self, conn, ctx: SiteContext, params: dict, today: date, preview: bool, *, title: str = "Events",
                  base: str = "/events") -> Page:
+        if self.editorial(ctx):
+            return editorial_pages.listing(self, conn, ctx, params, today, preview, title=title, base=base,
+                                           not_found=NotFound)
         site, f, s = ctx.site, ctx.features, ctx.settings
         days, size = int(s["listing_days"]), int(s["page_size"])
         cats = data.categories(conn, site.site_id, today, days)
@@ -445,13 +478,16 @@ class PublicEngine:
         return page
 
     def _event(self, conn, ctx: SiteContext, event_id: str, slug: str | None, today: date, preview: bool) -> Page:
-        return pages.event(self, conn, ctx, event_id, slug, today, preview, not_found=NotFound, page_cls=Page)
+        module = editorial_pages if self.editorial(ctx) else pages
+        return module.event(self, conn, ctx, event_id, slug, today, preview, not_found=NotFound, page_cls=Page)
 
     def _articles(self, conn, ctx: SiteContext, today: date, preview: bool) -> Page:
-        return pages.articles(self, conn, ctx, today, preview)
+        module = editorial_pages if self.editorial(ctx) else pages
+        return module.articles(self, conn, ctx, today, preview)
 
     def _article(self, conn, ctx: SiteContext, content_id: str, slug: str | None, today: date, preview: bool) -> Page:
-        return pages.article(self, conn, ctx, content_id, slug, today, preview, not_found=NotFound, page_cls=Page)
+        module = editorial_pages if self.editorial(ctx) else pages
+        return module.article(self, conn, ctx, content_id, slug, today, preview, not_found=NotFound, page_cls=Page)
 
     def _sitemap(self, conn, ctx: SiteContext, today: date, preview: bool) -> str:
         f, s = ctx.features, ctx.settings

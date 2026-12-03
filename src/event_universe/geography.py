@@ -5,8 +5,11 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sqlite3
 from datetime import datetime
+from functools import lru_cache
+from pathlib import Path
 from typing import Any, Callable
 
 from . import audit, coverage
@@ -18,10 +21,60 @@ from .sites import SiteError, SiteRegistry
 PALETTE = ("#2563eb", "#db2777", "#059669", "#d97706", "#7c3aed", "#0891b2", "#dc2626", "#65a30d", "#c026d3",
            "#0d9488")
 _DIST = ", ".join(f"'{s}'" for s in NON_DISTRIBUTABLE)
+DATA = Path(__file__).resolve().parents[2] / "data"
+# Postal-district suffixes ("København K", "Aarhus C") that may be dropped when looking up a town.
+_DISTRICT = re.compile(r"\s+(c|k|v|s|n|ø|sv|nv|nø|sø)$")
 
 
 class GeographyError(ValueError):
     pass
+
+
+# -- offline base map and towns ----------------------------------------------------------------------------------------
+
+@lru_cache(maxsize=1)
+def town_list() -> tuple[dict, ...]:
+    """Danish town centres (data/dk_towns.json; approximate, about ±1 km)."""
+    try:
+        return tuple(json.loads((DATA / "dk_towns.json").read_text(encoding="utf-8"))["towns"])
+    except (OSError, ValueError, KeyError):
+        return ()
+
+
+def _town_key(name: str) -> str:
+    text = re.sub(r"^\d{3,4}\s+", "", (name or "").strip().lower())
+    return re.sub(r"\s+", " ", text.replace(".", ". ")).replace(" .", ".").strip()
+
+
+@lru_cache(maxsize=1)
+def _town_index() -> dict[str, dict]:
+    index: dict[str, dict] = {}
+    for town in town_list():
+        for name in (town["name"], *town.get("aliases", ())):
+            index.setdefault(_town_key(name), town)
+    return index
+
+
+def find_town(name: str | None) -> dict | None:
+    """The town a free-text city field names ("8000 Aarhus C", "Kbh", "København K"), or None."""
+    key = _town_key(name or "")
+    if not key:
+        return None
+    index = _town_index()
+    return index.get(key) or index.get(_DISTRICT.sub("", key))
+
+
+@lru_cache(maxsize=1)
+def basemap() -> dict:
+    """Offline base map: land rings ([[lon, lat], ...]) of Denmark and the neighbouring coasts from Natural Earth
+    (public domain, simplified), and the labelled towns. No third-party request is ever made for it."""
+    try:
+        raw = json.loads((DATA / "denmark_map.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"land": [], "neighbours": [], "towns": [], "source": ""}
+    towns = [{"name": t["name"], "lat": t["lat"], "lon": t["lon"]} for t in town_list() if t.get("label")]
+    return {"land": raw.get("denmark", []), "neighbours": raw.get("neighbours", []), "towns": towns,
+            "source": raw.get("source", "")}
 
 
 def _sites(conn: sqlite3.Connection) -> list[sqlite3.Row]:

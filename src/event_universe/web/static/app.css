@@ -320,6 +320,7 @@ dl.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
   border-radius: 10px; overflow: hidden; }
 .geo-container canvas { width: 100%; height: auto; display: block; }
 .geo-container svg { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+.geo-container .coastline { fill: none; stroke: color-mix(in srgb, var(--text-2) 70%, transparent); stroke-width: 1.2; stroke-linejoin: round; }
 .map { width: 100%; max-width: 640px; height: auto; display: block; margin: 0 auto; background: var(--surface-2);
   border-radius: 10px; }
 .map .radius { fill: color-mix(in srgb, var(--accent) 7%, transparent); stroke: var(--accent); stroke-dasharray: 5 5; }
@@ -403,8 +404,12 @@ details.disclosure summary { cursor: pointer; font-weight: 600; color: var(--tex
 .geo-live-map { cursor: grab; }
 .geo-live-map:active { cursor: grabbing; }
 .geo-controls { position: absolute; top: 10px; right: 10px; display: flex; gap: 6px; }
-.geo-sea { fill: color-mix(in srgb, var(--info) 6%, var(--surface-2)); }
-.geo-grid { stroke: var(--chart-grid); stroke-width: 1; }
+.geo-sea { fill: color-mix(in srgb, var(--info) 28%, var(--surface-2)); }
+.geo-land { fill: var(--surface); stroke: color-mix(in srgb, var(--text-2) 60%, transparent); stroke-width: 1; stroke-linejoin: round; }
+.geo-neighbour { fill: color-mix(in srgb, var(--text-3) 14%, var(--surface-2)); }
+.geo-town { fill: var(--text-2); }
+.geo-town-label { fill: var(--text-2); font: 11px var(--font-ui); paint-order: stroke; stroke: var(--surface); stroke-width: 3px; pointer-events: none; }
+.geo-grid { stroke: var(--chart-grid); stroke-width: 1; opacity: .5; }
 .geo-grid-label, .geo-attribution { fill: var(--text-3); font: 10px var(--font-ui); }
 .geo-area { fill-opacity: .13; stroke-width: 2; cursor: pointer; }
 .geo-area.selected { fill-opacity: .24; stroke-width: 3.5; }

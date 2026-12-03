@@ -51,11 +51,11 @@ DESIGN_VERSIONS: dict[str, dict[str, Any]] = {
     "1.1": {"status": "preview", "released": "2026-11-14", "tokens": "legacy",
             "components": {**{name: "1.0" for name in COMPONENTS}, "event_card": "1.1"},
             "notes": "Event card 1.1 shows the category chip and the venue on their own line."},
-    "2.0": {"status": "development", "released": "", "tokens": "editorial",
+    "2.0": {"status": "stable", "released": "2026-12-03", "tokens": "editorial",
             "components": {name: "2.0" for name in COMPONENTS},
-            "notes": "Editorial / Premium (Design D1 foundation): editorial token set (Ivory, White, Ink, Stone, "
-                     "Accent; serif display, sans text), editorial components and style guide. Style guide only "
-                     "until D2 builds the pages and moves it to preview."},
+            "notes": "Editorial house style (the EventCPH D2.1 design): editorial token set (Ivory, White, Ink, Stone, "
+                     "Accent; serif display, sans text), editorial components and public pages. The Site Design "
+                     "agent keeps every site on it."},
 }
 DEFAULT_DESIGN_VERSION = "1.0"
 SELECTABLE_STATUSES = ("stable", "preview")

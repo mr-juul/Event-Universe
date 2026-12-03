@@ -774,6 +774,59 @@ def platform_director(ctx: AgentContext) -> dict:
             "metrics": {"waiting": waiting, "failed": failed, "quality": quality["checks"]}}
 
 
+# -- Geographic Distribution ------------------------------------------------------------------------------------------
+
+def geo_distribution(ctx: AgentContext) -> dict:
+    """Keeps every upcoming event on the right sites: a full coordinate-based recalculation (bulk imports), town-level
+    placement of events without coordinates, and a report of what still lands nowhere (coverage gaps)."""
+    refreshed = ctx.tool("distribution.refresh")
+    town = ctx.tool("distribution.place_by_town")
+    left = ctx.tool("distribution.unplaced")
+    counts = ctx.tool("distribution.coverage")
+    recommendations = []
+    for gap in left["outside_sites"][:3]:
+        if gap["events"] >= 5:
+            recommendations.append(f"{gap['events']} kommende events ved {gap['town']} rammer ingen sites: overvej et "
+                                   f"site eller en større radius (fx {', '.join(gap['examples'][:2])})")
+    unmatched = [g for g in left["without_coordinates"] if not g["town"]]
+    if unmatched:
+        recommendations.append(f"{sum(g['events'] for g in unmatched)} events uden koordinater har en by, der ikke "
+                               f"kendes ({', '.join(g['city'] for g in unmatched[:3])}): ret byen eller stedets "
+                               "koordinater")
+    idle = [c["name"] or c["domain"] for c in counts if c["active"] and not c["upcoming"]]
+    if idle:
+        recommendations.append(f"Aktive sites uden kommende events: {', '.join(idle[:5])}")
+    summary = (f"{refreshed['linked']} links tilføjet og {refreshed['unlinked']} fjernet efter koordinater; "
+               f"{town['linked']} events placeret efter by; "
+               f"{sum(g['events'] for g in left['outside_sites'])} events uden for alle sites")
+    ctx.decide(summary)
+    ctx.tool("knowledge.write", kind="operational_summary", subject_key=f"distribution:{ctx.now.date().isoformat()}",
+             content={"summary": summary, "recommendations": recommendations[:5]}, ttl_days=14,
+             sources=["distribution.refresh", "distribution.place_by_town", "distribution.unplaced"])
+    return {"summary": summary, "refreshed": refreshed, "town_placement": town, "unplaced": left,
+            "sites": counts, "recommendations": recommendations[:5]}
+
+
+# -- Site Design ------------------------------------------------------------------------------------------------------
+
+def site_design_agent(ctx: AgentContext) -> dict:
+    """Keeps every site on the house style (the EventCPH editorial design) and reports what needs a person."""
+    before = ctx.tool("design.audit")
+    fixable = sum(1 for s in before["sites"] for f in s["findings"] if f["fix"])
+    changes = ctx.tool("design.apply", site_id=ctx.input.get("site_id")) if fixable or \
+        before["global"]["design"] != before["house_design"] else []
+    after = ctx.tool("design.audit") if changes else before
+    advisories = [f"{s['name'] or s['domain']}: {f['detail']}" for s in after["sites"] for f in s["findings"]
+                  if not f["fix"]]
+    remaining = [f"{s['name'] or s['domain']}: {f['detail']}" for s in after["sites"] for f in s["findings"]
+                 if f["fix"]]
+    summary = (f"{len(after['sites'])} sites kontrolleret; {len(changes)} rettelse(r)"
+               + (f"; {len(remaining)} kunne ikke rettes" if remaining else ""))
+    ctx.decide(summary)
+    return {"summary": summary, "changes": changes, "remaining": remaining, "advisories": advisories[:10],
+            "house_design": after["house_design"]}
+
+
 IMPLEMENTATIONS: dict[str, Callable[[AgentContext], dict]] = {
     "platform-director": platform_director,
     "editorial-director": editorial_director,
@@ -785,4 +838,6 @@ IMPLEMENTATIONS: dict[str, Callable[[AgentContext], dict]] = {
     "seo": seo_agent,
     "geo": geo_agent,
     "editor-in-chief": editor_in_chief,
+    "geo-distribution": geo_distribution,
+    "site-design": site_design_agent,
 }

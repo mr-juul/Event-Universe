@@ -23,6 +23,10 @@ PERMISSIONS = {
     "quality.read": "read the data quality report",
     "operations.read": "read operational state (tasks, runs, providers, limits)",
     "settings.read": "read resource and editorial settings",
+    "distribution.read": "read how events are placed on sites (links, unplaced events, coverage gaps)",
+    "distribution.write": "maintain event-site links from geography (never changes event data or publishes)",
+    "design.read": "read every site's design, brand and tagline against the house style",
+    "design.write": "keep sites on the house style through versioned, reversible configuration (never publishes)",
 }
 
 # Capabilities that no agent definition may ever hold in Phase 3.
@@ -72,4 +76,10 @@ TOOL_PERMISSIONS = {
     "quality.report": "quality.read",
     "operations.summary": "operations.read",
     "settings.read": "settings.read",
+    "distribution.coverage": "distribution.read",
+    "distribution.unplaced": "distribution.read",
+    "distribution.refresh": "distribution.write",
+    "distribution.place_by_town": "distribution.write",
+    "design.audit": "design.read",
+    "design.apply": "design.write",
 }

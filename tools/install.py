@@ -115,6 +115,15 @@ def main(argv: list[str] | None = None) -> int:
     applied = result.get("applied_migrations") or []
     print(f"  OK: {(ROOT / result['database']).resolve()}" + (f" ({len(applied)} migrationer koert)" if applied
                                                                 else " (allerede opdateret)"))
+    try:
+        style = cli("site", "style", "--apply")
+        cli("agents", "schedule", "--minutes", "30")
+    except RuntimeError as exc:
+        print(f"  ADVARSEL: husstil/agenter ikke sat op ({exc}); Site Design-agenten proever igen senere")
+    else:
+        print(f"  OK: husstil (EventCPH-design) paa {style['sites']} site(s)"
+              + (f", {len(style['changes'])} rettelse(r)" if style["changes"] else "")
+              + "; agenterne koerer hver halve time, mens systemet er startet")
 
     print()
     print("[2/3] Administrator til Control Center ...")
