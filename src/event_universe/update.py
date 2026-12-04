@@ -1,206 +1,228 @@
-"""Check for and install updates from GitHub releases."""
+"""Updates from GitHub (the main branch of mr-juul/Event-Universe), checked and installed from the Control Center.
+
+Whether an update is available is decided by content, not by a version label: every file of the newest commit on
+GitHub is compared with the file on this machine (git blob hashes, one API call for the whole tree). That also works
+for installations made before the installed commit was recorded.
+
+Installing: download the exact commit as a zip, check it, back up the database and the files that will be replaced
+(var/backups), copy the new files in (var/ and .env are never touched), then run the installer's non-interactive
+update step with the new code (database migrations, house style, automatic runs). When Event Universe was started
+with START.cmd the Control Center then restarts itself on the new code."""
 from __future__ import annotations
 
+import hashlib
+import io
 import json
-import logging
 import os
-import shutil
 import subprocess
 import sys
-import tempfile
-from datetime import datetime
-from pathlib import Path
-from typing import NamedTuple
-
-import urllib.request
+import threading
+import time
 import urllib.error
+import urllib.request
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
+from typing import Callable
 
-logger = logging.getLogger(__name__)
+REPO = "mr-juul/Event-Universe"
+BRANCH = "main"
+API = f"https://api.github.com/repos/{REPO}"
+ZIP_URL = f"https://codeload.github.com/{REPO}/zip/{{sha}}"
+ROOT = Path(__file__).resolve().parents[2]
+RECORD = Path("var") / "installed_version.json"
+PROTECTED = ("var/", ".git/")
+RESTART_CODE = 75            # START.cmd (tools/launch.py) restarts Event Universe on this exit code
+SUPERVISED_ENV = "EVENT_UNIVERSE_SUPERVISED"
+CACHE_SECONDS = 300
+MAX_ZIP_BYTES = 50_000_000
 
-GITHUB_OWNER = "firstserved"
-GITHUB_REPO = "event-universe"
-GITHUB_API_URL = f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}"
-
-
-class Release(NamedTuple):
-    """Release information from GitHub."""
-    tag: str
-    name: str
-    published_at: str
-    is_prerelease: bool
-    is_draft: bool
-    download_url: str
-    changelog: str
+Fetch = Callable[[str], bytes]
+_cache: dict[str, tuple[float, dict]] = {}
+_lock = threading.Lock()
 
 
 class UpdateError(Exception):
-    """Update operation failed."""
     pass
 
 
-def _fetch_json(url: str) -> dict:
-    """Fetch and parse JSON from URL."""
+def _http(url: str) -> bytes:
+    request = urllib.request.Request(url, headers={"User-Agent": "EventUniverse-Updater",
+                                                   "Accept": "application/vnd.github+json"})
     try:
-        with urllib.request.urlopen(url, timeout=10) as response:
-            return json.loads(response.read().decode('utf-8'))
-    except (urllib.error.URLError, json.JSONDecodeError) as e:
-        raise UpdateError(f"Failed to fetch {url}: {e}") from e
+        with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310 - fixed GitHub hosts
+            data = response.read(MAX_ZIP_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        if exc.code in (403, 429):
+            raise UpdateError("GitHub afviser midlertidigt flere opslag (grænsen er 60 i timen). Prøv igen om lidt.") \
+                from None
+        raise UpdateError(f"GitHub svarede {exc.code}.") from None
+    except (urllib.error.URLError, OSError) as exc:
+        raise UpdateError(f"GitHub kunne ikke nås ({getattr(exc, 'reason', exc)}). Tjek internetforbindelsen.") \
+            from None
+    if len(data) > MAX_ZIP_BYTES:
+        raise UpdateError("Svaret fra GitHub er for stort.")
+    return data
 
 
-def latest_release() -> Release | None:
-    """Fetch latest release from GitHub. Returns None if no releases found."""
+def _json(url: str, fetch: Fetch):
     try:
-        releases = _fetch_json(f"{GITHUB_API_URL}/releases")
-        if not releases:
-            return None
-        
-        # Find first non-draft release
-        for rel in releases:
-            if not rel.get("draft", False):
-                return Release(
-                    tag=rel["tag_name"],
-                    name=rel.get("name", rel["tag_name"]),
-                    published_at=rel["published_at"],
-                    is_prerelease=rel.get("prerelease", False),
-                    is_draft=rel.get("draft", False),
-                    download_url=f"{GITHUB_API_URL}/zipball/{rel['tag_name']}",
-                    changelog=rel.get("body", "")
-                )
+        return json.loads(fetch(url).decode("utf-8"))
+    except ValueError:
+        raise UpdateError("GitHub svarede med noget uventet.") from None
+
+
+def blob_sha(data: bytes) -> str:
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def _protected(path: str) -> bool:
+    return path == ".env" or path.startswith(PROTECTED)
+
+
+def _safe(path: str) -> bool:
+    pure = PurePosixPath(path)
+    return bool(pure.parts) and not pure.is_absolute() and ".." not in pure.parts and ":" not in path \
+        and "\\" not in path
+
+
+def installed(root: Path = ROOT) -> dict | None:
+    try:
+        return json.loads((root / RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return None
-    except UpdateError as e:
-        logger.warning(f"Cannot check for updates: {e}")
-        return None
 
 
-def current_version() -> str:
-    """Get current version from __init__.py."""
-    from . import __version__
-    return __version__
+def _record(root: Path, commit: dict) -> None:
+    path = root / RECORD
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({**commit, "installed_at": datetime.now(timezone.utc).isoformat(timespec="seconds")},
+                               indent=2, ensure_ascii=False), encoding="utf-8")
 
 
-def has_update() -> bool:
-    """Check if a newer version is available on GitHub."""
-    try:
-        latest = latest_release()
-        if not latest:
-            return False
-        
-        current = current_version()
-        # Simple version comparison (assumes semantic versioning)
-        # For now, just check if the tags are different
-        return latest.tag != f"v{current}" and latest.tag != current
-    except Exception as e:
-        logger.error(f"Error checking for updates: {e}")
-        return False
+def _commit(raw: dict) -> dict:
+    return {"sha": raw["sha"], "date": raw["commit"]["committer"]["date"],
+            "message": (raw["commit"]["message"] or "").split("\n", 1)[0][:200]}
 
 
-def download_and_extract(release: Release) -> Path:
-    """Download and extract release archive. Returns path to extracted directory."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        tmpdir = Path(tmpdir)
-        archive_path = tmpdir / "release.zip"
-        
-        try:
-            logger.info(f"Downloading {release.tag}...")
-            urllib.request.urlretrieve(release.download_url, archive_path)
-            
-            logger.info(f"Extracting {release.tag}...")
-            extract_dir = tmpdir / "extracted"
-            extract_dir.mkdir()
-            
-            # On Windows, use built-in zipfile; on Unix, use unzip if available
-            if sys.platform == "win32":
-                import zipfile
-                with zipfile.ZipFile(archive_path, 'r') as z:
-                    z.extractall(extract_dir)
-            else:
-                subprocess.run(['unzip', '-q', str(archive_path), '-d', str(extract_dir)], 
-                             check=True)
-            
-            # GitHub zipball extracts to owner-repo-commit/ directory
-            extracted_items = list(extract_dir.glob("*"))
-            if len(extracted_items) == 1 and extracted_items[0].is_dir():
-                return extracted_items[0]
-            return extract_dir
-        except Exception as e:
-            raise UpdateError(f"Failed to download/extract release: {e}") from e
-
-
-def install_update(release: Release) -> str:
-    """Download and install a release. Returns confirmation message."""
-    # Check if we're in a git repo
-    repo_root = _find_repo_root()
-    if not repo_root:
-        raise UpdateError("Not running from a git repository. Cannot install updates.")
-    
-    try:
-        # Fetch the latest commit for this release
-        logger.info(f"Fetching {release.tag} from GitHub...")
-        
-        # Use git directly (requires git to be installed and credentials set up)
-        result = subprocess.run(
-            ['git', 'fetch', 'origin', f'{release.tag}:refs/remotes/origin/{release.tag}'],
-            cwd=repo_root,
-            capture_output=True,
-            text=True,
-            timeout=30
-        )
-        
-        if result.returncode != 0:
-            raise UpdateError(f"git fetch failed: {result.stderr}")
-        
-        # Checkout the tag
-        logger.info(f"Checking out {release.tag}...")
-        result = subprocess.run(
-            ['git', 'checkout', release.tag],
-            cwd=repo_root,
-            capture_output=True,
-            text=True,
-            timeout=30
-        )
-        
-        if result.returncode != 0:
-            raise UpdateError(f"git checkout failed: {result.stderr}")
-        
-        logger.info(f"Successfully updated to {release.tag}")
-        return f"Updated to {release.tag}. Server restart required."
-    except subprocess.TimeoutExpired:
-        raise UpdateError("Update download timed out")
-    except Exception as e:
-        raise UpdateError(f"Installation failed: {e}") from e
-
-
-def _find_repo_root() -> Path | None:
-    """Find the git repository root."""
-    path = Path.cwd()
-    for _ in range(10):  # Search up to 10 levels
-        if (path / ".git").exists():
-            return path
-        path = path.parent
-        if path == path.parent:  # Reached filesystem root
+def check(*, root: Path = ROOT, fetch: Fetch = _http, refresh: bool = False, now: float | None = None) -> dict:
+    """The state of this installation against GitHub. Cached for a few minutes (GitHub allows 60 lookups an hour
+    without a key); ``refresh`` asks again."""
+    now = time.monotonic() if now is None else now
+    hit = _cache.get(str(root))
+    if hit and not refresh and now - hit[0] < CACHE_SECONDS:
+        return hit[1]
+    commits = [_commit(c) for c in _json(f"{API}/commits?sha={BRANCH}&per_page=15", fetch)]
+    if not commits:
+        raise UpdateError("Ingen versioner fundet på GitHub.")
+    latest = commits[0]
+    tree = _json(f"{API}/git/trees/{latest['sha']}?recursive=1", fetch)
+    remote = {t["path"]: t["sha"] for t in tree.get("tree", []) if t.get("type") == "blob"}
+    changed = []
+    for path, sha in sorted(remote.items()):
+        if _protected(path) or not _safe(path):
+            continue
+        local = root / path
+        if not local.is_file() or blob_sha(local.read_bytes()) != sha:
+            changed.append(path)
+    record = installed(root)
+    if not changed and (record or {}).get("sha") != latest["sha"]:
+        _record(root, latest)  # the files match the newest version exactly: remember it
+        record = installed(root)
+    known = (record or {}).get("sha")
+    newer = []
+    for c in commits:
+        if c["sha"] == known:
             break
-    return None
+        newer.append(c)
+    result = {"latest": latest, "installed": record, "changed": changed, "up_to_date": not changed,
+              "news": newer if changed else [], "recent": commits[:8], "repo": REPO,
+              "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    _cache[str(root)] = (now, result)
+    return result
 
 
-def update_info() -> dict:
-    """Get information about current version and available updates."""
-    current = current_version()
-    latest = latest_release()
-    
-    has_update_available = False
-    if latest:
-        has_update_available = latest.tag != f"v{current}" and latest.tag != current
-    
-    return {
-        "current": current,
-        "latest": {
-            "tag": latest.tag,
-            "name": latest.name,
-            "published_at": latest.published_at,
-            "is_prerelease": latest.is_prerelease,
-            "changelog": latest.changelog
-        } if latest else None,
-        "has_update": has_update_available,
-        "repo": f"{GITHUB_OWNER}/{GITHUB_REPO}",
-        "last_checked": datetime.utcnow().isoformat()
-    }
+def _extract(data: bytes) -> dict[str, bytes]:
+    """The files of a GitHub zip archive (its single top folder removed), checked."""
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise UpdateError("Den hentede fil er ikke et gyldigt zip-arkiv; intet er ændret.") from None
+    files = {}
+    for info in archive.infolist():
+        if info.is_dir():
+            continue
+        _, _, path = info.filename.partition("/")
+        if not path or _protected(path):
+            continue
+        if not _safe(path):
+            raise UpdateError(f"Arkivet indeholder en ugyldig sti ({info.filename}); intet er ændret.")
+        files[path] = archive.read(info)
+    for needed in ("src/event_universe/__init__.py", "tools/install.py", "START.cmd"):
+        if needed not in files:
+            raise UpdateError(f"Arkivet mangler {needed}; opdateringen er stoppet, intet er ændret.")
+    return files
+
+
+def install(*, root: Path = ROOT, database: Path | None = None, backups: Path | None = None, fetch: Fetch = _http,
+            run_installer: bool = True) -> dict:
+    """Download and install the newest version. A failed download or check raises UpdateError with nothing
+    changed."""
+    if not _lock.acquire(blocking=False):
+        raise UpdateError("En opdatering kører allerede.")
+    try:
+        state = check(root=root, fetch=fetch, refresh=True)
+        latest = state["latest"]
+        if state["up_to_date"]:
+            return {"updated": False, "commit": latest, "files": 0, "installer": ""}
+        files = _extract(fetch(ZIP_URL.format(sha=latest["sha"])))
+        changed = {p: d for p, d in files.items() if not (root / p).is_file() or (root / p).read_bytes() != d}
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        backups = backups or root / "var" / "backups"
+        backups.mkdir(parents=True, exist_ok=True)
+        if database is not None and database.is_file():
+            import sqlite3
+            from . import backup
+            conn = sqlite3.connect(database)
+            try:
+                backup.create(conn, backups, label="before-update")
+            finally:
+                conn.close()
+        code_backup = backups / f"code-before-update-{stamp}.zip"
+        with zipfile.ZipFile(code_backup, "w", zipfile.ZIP_DEFLATED) as old:
+            for path in changed:
+                if (root / path).is_file():
+                    old.write(root / path, path)
+        for path, data in changed.items():
+            target = root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_name(target.name + ".update-tmp")
+            tmp.write_bytes(data)
+            os.replace(tmp, target)
+        _record(root, latest)
+        _cache.pop(str(root), None)
+        output = ""
+        if run_installer:
+            env = dict(os.environ, PYTHONPATH=str(root / "src"), PYTHONIOENCODING="utf-8")
+            result = subprocess.run([sys.executable, str(root / "tools" / "install.py"), "--update"], cwd=root,
+                                    env=env, capture_output=True, text=True, encoding="utf-8", timeout=15 * 60,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            output = (result.stdout + result.stderr).strip()
+            if result.returncode != 0:
+                raise UpdateError("Filerne er opdateret, men databaseopdateringen fejlede: "
+                                  + (output.splitlines() or ["ukendt fejl"])[-1]
+                                  + " – kør INSTALLER.cmd for at prøve igen.")
+        return {"updated": True, "commit": latest, "files": len(changed), "installer": output,
+                "code_backup": code_backup.name}
+    finally:
+        _lock.release()
+
+
+def supervised() -> bool:
+    """Started by START.cmd, which restarts Event Universe when the Control Center asks for it."""
+    return os.environ.get(SUPERVISED_ENV) == "1"
+
+
+def restart_soon(delay: float = 1.5) -> None:
+    """End the Control Center process after the current response so START.cmd starts the new code."""
+    threading.Timer(delay, lambda: os._exit(RESTART_CODE)).start()

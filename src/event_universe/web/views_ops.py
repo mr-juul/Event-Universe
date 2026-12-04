@@ -557,112 +557,105 @@ def _hosting_post(req: Request) -> Response:
     return act("/settings/hosting", run)
 
 
+def _short(sha: str) -> str:
+    return (sha or "")[:7]
+
+
+def _commit_rows(commits: list[dict]) -> str:
+    return ui.table(["Dato", "Ændring", "Version"], [
+        [ui.fmt_time(c["date"]), h(c["message"]), f'<code>{h(_short(c["sha"]))}</code>'] for c in commits],
+        empty_text="Ingen ændringer")
+
+
 def settings_updates(req: Request) -> Response:
+    s = cc(req)
     admin = can(req, "admin")
-    
-    info = update_module.update_info()
-    current = info["current"]
-    latest = info["latest"]
-    has_update = info["has_update"]
-    
-    # Build status card
-    status_data = [("Current version", f'<code>{h(current)}</code>')]
-    
-    if latest:
-        status_data.append(("Latest version", f'<code>{h(latest["tag"])}</code>'))
-        status_data.append(("Published", ui.fmt_time(latest["published_at"])))
-        if latest["is_prerelease"]:
-            status_data.append(("Pre-release", ui.badge("prerelease", "warn")))
+    try:
+        state = update_module.check(refresh=req.arg("refresh") == "1")
+        error = ""
+    except update_module.UpdateError as exc:
+        state, error = None, str(exc)
+    record = update_module.installed()
+    rows = [("Installeret version", (f'<code>{h(_short(record["sha"]))}</code> · {h(record["message"])}'
+                                     f'<div class="small muted">fra {ui.fmt_time(record["date"])}</div>')
+             if record else '<span class="muted">ukendt (installeret før versionssporing)</span>')]
+    if state:
+        latest = state["latest"]
+        rows.append(("Nyeste på GitHub", f'<code>{h(_short(latest["sha"]))}</code> · {h(latest["message"])}'
+                                         f'<div class="small muted">fra {ui.fmt_time(latest["date"])}</div>'))
+        rows.append(("Status", ui.badge("ok", "ok", text="Opdateret") if state["up_to_date"] else
+                     ui.badge("update", "warn", text=f"Ny version klar ({len(state['changed'])} filer er ændret)")))
+        rows.append(("Tjekket", ui.fmt_time(state["checked_at"])))
     else:
-        status_data.append(("Latest version", "Could not fetch from GitHub"))
-    
-    status_card = ui.card("Version info", ui.kv(status_data))
-    
-    # Build update action card
-    action_html = ""
-    if admin:
-        if has_update:
-            action_html = (
-                '<div class="alert info section-gap">'
-                '<strong>A new version is available!</strong><br>'
-                f'Latest: <code>{h(latest["tag"])}</code>'
-                '</div>'
-            )
-            if latest.get("changelog"):
-                action_html += (
-                    '<details class="section-gap"><summary>Changelog</summary>'
-                    f'<pre>{h(latest["changelog"])}</pre>'
-                    '</details>'
-                )
-            action_html += (
-                '<form method="POST" action="/settings/updates" class="section-gap" '
-                'data-confirm="Install update and restart the server?">'
-                + ui.csrf_field(req)
-                + '<input type="hidden" name="action" value="install">'
-                + ui.button("Install update", icon_name="download", kind="primary")
-                + '</form>'
-            )
-        else:
-            action_html = (
-                '<div class="alert good">'
-                '<strong>Running the latest version</strong>'
-                '</div>'
-                '<form method="POST" action="/settings/updates" class="section-gap">'
-                + ui.csrf_field(req)
-                + '<input type="hidden" name="action" value="check">'
-                + ui.button("Check for updates", icon_name="refresh")
-                + '</form>'
-            )
+        rows.append(("Nyeste på GitHub", f'<span class="muted">{h(error)}</span>'))
+    rows.append(("Kilde", ui.ext_link(f"https://github.com/{update_module.REPO}", update_module.REPO)))
+    status_card = ui.card("Version", ui.kv(rows))
+
+    check_again = ('<a class="btn" href="/settings/updates?refresh=1">' + ui.icon("refresh") + "Tjek igen</a>")
+    if state and not state["up_to_date"] and admin:
+        restart_note = ("Event Universe genstarter af sig selv bagefter; siden genindlæses, når det er sket."
+                        if update_module.supervised() else
+                        "Bagefter skal Event Universe genstartes: luk vinduet og start igen fra genvejen.")
+        action = ('<p>Der er en ny version. Opdateringen tager typisk under et minut:</p><ol class="list small">'
+                  "<li>Databasen og de filer, der udskiftes, sikkerhedskopieres i <code>var\\backups</code>.</li>"
+                  "<li>De nye filer hentes fra GitHub og lægges ind. Dine data (mappen <code>var</code>) røres "
+                  "ikke.</li><li>Databasen opdateres, og de automatiske kørsler sikres.</li>"
+                  f"<li>{h(restart_note)}</li></ol>"
+                  + ui.post_form(req, "/settings/updates", '<input type="hidden" name="action" value="install">'
+                                 + ui.button("Opdatér nu", kind="primary", icon_name="download"),
+                                 confirm="Opdatér Event Universe nu? Websites og Control Center er væk i et "
+                                         "øjeblik under genstarten.", cls="")
+                  + '<div class="section-gap">' + check_again + "</div>")
+    elif state and not state["up_to_date"]:
+        action = '<p>Der er en ny version. Kun administratorer kan opdatere.</p>' + check_again
+    elif state:
+        action = "<p>Du har den nyeste version.</p>" + check_again
     else:
-        action_html = '<p class="muted">Only administrators can install updates.</p>'
-    
-    action_card = ui.card("Updates", action_html)
-    
-    # Build about section
-    about = (
-        '<p>Event Universe updates are managed through GitHub releases. When you push a new version to GitHub '
-        'with a release tag (e.g., <code>v0.2.0</code>), it will appear here.</p>'
-        '<p>The server must have:</p>'
-        '<ul>'
-        '<li>Git installed and configured</li>'
-        '<li>Access to the GitHub repository (via SSH key or credentials)</li>'
-        '</ul>'
-        '<p><small>Changelog is extracted from the release notes on GitHub.</small></p>'
-    )
-    
-    body = (ui.page_head("Updates", eyebrow="PLATFORM", text="Check for and install new versions from GitHub.")
+        action = (f'<div class="notice err" role="alert">{ui.icon("alert")}<span>{h(error)}</span></div>'
+                  + check_again)
+    action_card = ui.card("Opdatering", action)
+    news = ""
+    if state:
+        title, commits = (("Det er nyt", state["news"]) if state["news"] else ("Seneste ændringer", state["recent"]))
+        news = '<div class="section-gap">' + ui.card(title, _commit_rows(commits), flush=True) + "</div>"
+    body = (ui.page_head("Updates", eyebrow="PLATFORM", text="Hent og installér den nyeste version fra GitHub med ét "
+                         "klik.")
             + _settings_tabs("updates")
-            + '<div class="grid cols-2 section-gap">' + status_card + action_card + '</div>'
-            + '<div class="section-gap">' + ui.card("About updates", about) + '</div>')
+            + '<div class="grid cols-2 section-gap">' + status_card + action_card + "</div>" + news)
     return render(req, "Updates", body, (("Updates", ""),))
 
 
+def _restarting_page(message: str) -> Response:
+    body = (f'<main class="login"><section class="panel"><h2>Opdaterer</h2><p>{h(message)}</p>'
+            '<p class="muted">Event Universe genstarter nu. Siden genindlæses af sig selv om et øjeblik.</p>'
+            '<p><a class="btn" href="/settings/updates">Genindlæs</a></p></section></main>')
+    html = ui.bare_page("Opdaterer", body).replace(
+        "<head>", '<head><meta http-equiv="refresh" content="12;url=/settings/updates">', 1)
+    return Response(html)
+
+
 def settings_updates_post(req: Request) -> Response:
-    admin = can(req, "admin")
-    if not admin:
-        return {"error": "Unauthorized"}, 403
-    
-    action = req.field("action", "check")
-    
-    if action == "install":
-        try:
-            latest = update_module.latest_release()
-            if not latest:
-                return {"error": "No releases found"}, 400
-            
-            msg = update_module.install_update(latest)
-            # Note: The user should restart the server manually or implement auto-restart
-            return {
-                "status": "success",
-                "message": msg,
-                "requires_restart": True,
-                "restart_command": "systemctl restart event-universe  # or equivalent for your platform"
-            }
-        except update_module.UpdateError as e:
-            return {"error": str(e)}, 400
-    
-    # Default: check for updates (just redirect back to the page)
-    return {"status": "success"}, 200
+    s = cc(req)
+    if req.field("action") != "install":
+        return Response.redirect("/settings/updates?refresh=1")
+    try:
+        result = update_module.install(database=s.settings.database_path, backups=s.settings.backups)
+    except update_module.UpdateError as exc:
+        return Response.redirect("/settings/updates", error=str(exc))
+    if not result["updated"]:
+        return Response.redirect("/settings/updates", notice="Du har allerede den nyeste version.")
+    from .. import audit
+    from ..db import transaction
+    with transaction(s.conn):
+        audit.record(s.conn, actor(req), "system.updated", "version", result["commit"]["sha"],
+                     {"files": result["files"], "message": result["commit"]["message"]}, s.clock())
+    message = (f"Opdateret til {_short(result['commit']['sha'])} ({result['commit']['message']}); "
+               f"{result['files']} filer udskiftet.")
+    if update_module.supervised():
+        update_module.restart_soon()
+        return _restarting_page(message)
+    return Response.redirect("/settings/updates", notice=message + " Genstart Event Universe (luk vinduet og start "
+                                                                   "fra genvejen) for at bruge den nye version.")
 
 
 def settings_post(req: Request) -> Response:

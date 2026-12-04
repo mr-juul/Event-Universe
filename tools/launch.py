@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CONTROL_CENTER = ("127.0.0.1", 8765)
 WEBSITES = ("127.0.0.1", 8800)
 SCHEDULER_MINUTES = 5
+RESTART_CODE = 75  # event_universe.update.RESTART_CODE
 
 
 def scheduler_loop(stop: threading.Event, env: dict) -> None:
@@ -41,6 +42,7 @@ def listening(address: tuple[str, int]) -> bool:
 
 
 def main() -> int:
+    restarted = "--restarted" in sys.argv[1:]
     url = f"http://{CONTROL_CENTER[0]}:{CONTROL_CENTER[1]}/"
     database = Path(os.environ.get("EVENT_UNIVERSE_DB") or ROOT / "var" / "event_universe.sqlite3")
     if not database.is_file():
@@ -51,7 +53,9 @@ def main() -> int:
         webbrowser.open(url)
         return 0
 
-    env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), PYTHONIOENCODING="utf-8")
+    # The Control Center may end with RESTART_CODE after an update from the Updates page; this window then starts
+    # Event Universe again on the new code.
+    env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), PYTHONIOENCODING="utf-8", EVENT_UNIVERSE_SUPERVISED="1")
     command = [sys.executable, "-m", "event_universe"]
     processes = [subprocess.Popen(command + ["web", "serve", "--port", str(CONTROL_CENTER[1])], cwd=ROOT, env=env)]
     if not listening(WEBSITES):
@@ -73,12 +77,15 @@ def main() -> int:
     print("   Luk dette vindue (eller tryk Ctrl+C) for at stoppe.")
     print("  ==================================================")
     print()
-    webbrowser.open(url)
+    if not restarted:
+        webbrowser.open(url)
     stop = threading.Event()
     threading.Thread(target=scheduler_loop, args=(stop, env), daemon=True).start()
+    restart = False
     try:
         while processes[0].poll() is None:
             time.sleep(1)
+        restart = processes[0].returncode == RESTART_CODE
     except KeyboardInterrupt:
         pass
     finally:
@@ -86,6 +93,12 @@ def main() -> int:
         for process in processes:
             if process.poll() is None:
                 process.terminate()
+    if restart:
+        print("  Opdateret - genstarter Event Universe ...")
+        deadline = time.monotonic() + 20
+        while (listening(CONTROL_CENTER) or listening(WEBSITES)) and time.monotonic() < deadline:
+            time.sleep(0.5)
+        return subprocess.call([sys.executable, str(ROOT / "tools" / "launch.py"), "--restarted"], cwd=ROOT)
     return 0
 
 

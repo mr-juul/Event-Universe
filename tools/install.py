@@ -100,8 +100,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--password-stdin", action="store_true", help="read the password from standard input")
     parser.add_argument("--no-shortcut", action="store_true")
     parser.add_argument("--no-start", action="store_true")
+    parser.add_argument("--update", action="store_true",
+                        help="only update the database, house style and automatic runs (used by the Updates page)")
     args = parser.parse_args(argv)
-    interactive = not args.password_stdin
+    interactive = not args.password_stdin and not args.update
 
     print(f"  Mappe:  {ROOT}")
     print(f"  Python: {sys.version.split()[0]}")
@@ -126,6 +128,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  OK: husstil (EventCPH-design) paa {style['sites']} site(s)"
               + (f", {len(style['changes'])} rettelse(r)" if style["changes"] else "")
               + "; agenter, hentning af events og redaktionelle planer koerer automatisk, mens systemet er startet")
+    if args.update:
+        return 0
 
     print()
     print("[2/3] Administrator til Control Center ...")
