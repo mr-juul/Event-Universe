@@ -36,8 +36,9 @@ Luk det sorte vindue for at stoppe systemet. Alt kører kun på din egen maskine
 
 ## Opdatering, ny adgangskode og flere brugere
 
-- **Opdatér:** kør én-linjen ovenfor igen (eller pak en ny ZIP ud oven i mappen og kør `INSTALLER.cmd`).
-  Databasen bevares; den sikkerhedskopieres automatisk før den opdateres.
+- **Opdatér:** Control Center → **Configuration → Updates** viser, om der er en ny version på GitHub, og hvad der
+  er nyt. Klik **Opdatér nu**: database og udskiftede filer sikkerhedskopieres i `var\backups`, de nye filer
+  hentes, databasen opdateres, og Event Universe genstarter af sig selv. (Alternativt: kør én-linjen ovenfor igen.)
 - **Glemt adgangskode:** kør `INSTALLER.cmd` igen og svar *j* til at ændre adgangskoden.
 - **Flere brugere:** se [docs/SETUP.md](docs/SETUP.md) (kommandoen `web user add`).
 
