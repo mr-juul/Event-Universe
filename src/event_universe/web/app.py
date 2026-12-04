@@ -182,8 +182,7 @@ def build_router() -> Router:
     r.add("GET", "/settings/system", ops.settings_system)
     r.add("GET", "/settings/hosting", ops.settings_hosting)
     r.add("GET", "/settings/updates", ops.settings_updates)
-    r.add("POST", "/settings/{target}", ops.settings_post, role="admin")
-    r.add("POST", "/settings/updates", ops.settings_updates_post, role="admin")
+    r.add("POST", "/settings/{target}", ops.settings_post, role="admin")  # also /settings/updates
     return r
 
 

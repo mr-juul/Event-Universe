@@ -616,7 +616,8 @@ def settings_updates(req: Request) -> Response:
     action_card = ui.card("Opdatering", action)
     news = ""
     if state:
-        title, commits = (("Det er nyt", state["news"]) if state["news"] else ("Seneste ændringer", state["recent"]))
+        title, commits = (("Det er nyt", state["news"]) if state["news"] and state["installed"]
+                          else ("Seneste ændringer på GitHub", state["recent"]))
         news = '<div class="section-gap">' + ui.card(title, _commit_rows(commits), flush=True) + "</div>"
     body = (ui.page_head("Updates", eyebrow="PLATFORM", text="Hent og installér den nyeste version fra GitHub med ét "
                          "klik.")
@@ -668,4 +669,6 @@ def settings_post(req: Request) -> Response:
                                                                 actor=actor(req)))
     if target == "hosting":
         return _hosting_post(req)
+    if target == "updates":
+        return settings_updates_post(req)
     return Response.redirect("/settings", error="unknown setting")
