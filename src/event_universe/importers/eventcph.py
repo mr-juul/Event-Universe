@@ -620,8 +620,8 @@ class EventCPHImporter:
             paths = []
         known = {f"/artikler/{slug}.html" for slug in events_by_slug}
         paths = list(dict.fromkeys(paths + sorted(known)))[:MAX_ARTICLES]
-        on_site = {r[0] for r in self.conn.execute("SELECT event_id FROM event_site_links WHERE site_id = ? AND "
-                                                   "active = 1", (self.site_id,))}
+        from ..placement import in_area
+        on_site = {e for ids in events_by_slug.values() for e in ids if in_area(self.conn, self.site_id, e)}
         for path in paths:
             try:
                 art = parse_article(self._text(path), path, self.base_url)

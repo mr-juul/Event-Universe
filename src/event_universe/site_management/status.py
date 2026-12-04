@@ -18,7 +18,7 @@ LABELS = {READY: "Ready", MISSING: "Missing", ERROR: "Validation error", PENDING
           CONFIGURED: "Configured", NOT_CONFIGURED: "Not configured", LOCKED: "Locked", BLOCKED: "Blocked",
           NOT_USED: "Not used", WHEN_LIVE: "Ready – starts when live"}
 TONES = {READY: "ok", CONFIGURED: "ok", MISSING: "warn", NOT_CONFIGURED: "warn", ERROR: "bad", PENDING: "info",
-         LOCKED: "", BLOCKED: "", NOT_USED: "", WHEN_LIVE: "ok"}
+         LOCKED: "", BLOCKED: "warn", NOT_USED: "", WHEN_LIVE: "ok"}
 # Pages every public site needs; the cookie policy as well when ads are used. The others are optional.
 REQUIRED_PAGES = ("privacy", "about", "contact")
 NOT_LIVE = "the site is not live yet (ads load only on a live site)"

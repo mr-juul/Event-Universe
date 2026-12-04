@@ -62,13 +62,24 @@ def _status_items(req: Request, site) -> list[dict]:
     from .views_website import _render, seo_report
     store, settings = _store(req), cc(req).settings
     live = _live(store, site.site_id)
+    # going live activates an inactive site, so that is not something missing here
     reasons = [r for r, on in (("Shadow Mode is on and the site is not live", settings.shadow_mode and not live),
-                               ("staging installation", settings.environment == "staging"),
-                               ("site inactive (preview only)", not site.active)) if on]
+                               ("staging installation", settings.environment == "staging")) if on]
     return st.site_status(store, site, today=cc(req).clock().astimezone().date(),
                           render=lambda path: _render(req, site, path)[:2], seo_check=seo_report,
                           indexable=not reasons, noindex_reason=", ".join(reasons),
                           live=live and settings.environment != "staging")
+
+
+def _upcoming_in_area(conn, site_id: str, today) -> int:
+    """Upcoming events that will be on the site once it is live (the site is not active yet, so nothing is linked)."""
+    from ..distribution import NON_DISTRIBUTABLE
+    from ..placement import in_area
+    marks = ", ".join("?" for _ in NON_DISTRIBUTABLE)
+    rows = conn.execute("SELECT event_id FROM events WHERE (start_date >= ? OR substr(COALESCE(end_datetime, ''), 1, "
+                        f"10) >= ?) AND event_status NOT IN ({marks}) LIMIT 5000",
+                        (today.isoformat(), today.isoformat(), *NON_DISTRIBUTABLE)).fetchall()
+    return sum(1 for (event_id,) in rows if in_area(conn, site_id, event_id))
 
 
 def _blocking(items: list[dict]) -> list[dict]:
@@ -221,14 +232,25 @@ def golive(req: Request) -> Response:
                                                   "radius_km": site.radius_km}, today, preview=True))
     rows = [[f'<strong>{h(i["label"])}</strong><div class="small muted">{h(i["group"])}</div>',
              ui.badge(i["status_label"], i["tone"]), f'<span class="small">{h(i["detail"])}</span>'] for i in items]
-    content_ok = upcoming["events"] > 0
-    step4 = (ui.kv([("Kommende events på sitet", h(upcoming["events"])), ("Synlige artikler", h(articles))])
-             + ui.table(["Punkt", "Status", "Detaljer"], rows)
-             + ('<p class="small">' + ui.badge("ok", "ok", text="Alt grønt") + " Klar til at gå live.</p>"
-                if not blocking and content_ok else
-                f'<p class="small">{len(blocking)} punkt(er) mangler'
-                + ("" if content_ok else "; sitet har ingen kommende events endnu") + ".</p>"))
-    green = not blocking and content_ok
+    if site.active:
+        upcoming_events = upcoming["events"]
+        events_note = ""
+    else:
+        upcoming_events = _upcoming_in_area(s.conn, site.site_id, today)
+        events_note = " (kobles på sitet, når det går live)"
+    content_ok = upcoming_events > 0
+    missing = [i["label"] for i in blocking] + ([] if content_ok else ["kommende events på sitet"])
+    if not missing:
+        verdict = '<p class="small">' + ui.badge("ok", "ok", text="Alt grønt") + " Klar til at gå live.</p>"
+    else:
+        verdict = (f'<div class="notice err small" role="alert">{ui.icon("alert")}<span>Mangler: '
+                   f'{h(", ".join(missing))}.'
+                   + ("" if content_ok else " Hent indhold i trin 1, og tjek at sitets område (Geography) dækker "
+                                            "byen.") + "</span></div>")
+    step4 = (ui.kv([("Kommende events i sitets område", h(upcoming_events) + h(events_note)),
+                    ("Synlige artikler", h(articles) if site.active else "vises, når sitet er live")])
+             + ui.table(["Punkt", "Status", "Detaljer"], rows) + verdict)
+    green = not missing
     out += _step(4, "Status – alt skal være grønt", "done" if green else ("todo" if approved else "wait"), step4)
 
     # 5. go live
@@ -348,13 +370,16 @@ def _go_live(req: Request, site, who: str) -> str:
     s = cc(req)
     store = _store(req)
     if not site.active:
-        SiteRegistry(s.conn).set_active(site.site_id, True, actor=who)
+        SiteRegistry(s.conn).set_active(site.site_id, True, actor=who)  # also links events with coordinates
+    from ..placement import place_by_town
+    placed = place_by_town(s.conn)  # events known only by their town (such as the imported calendar)
     _set_public_status(store, site.site_id, "live", who)
     scheduler = Scheduler(s.conn)
     created = len(ensure_default_schedules(scheduler)) + len(ensure_editorial_schedules(scheduler))
     created += int(bool(ensure_agent_schedule(s.conn)))
     dns = s.publish_site(site.domain, replace=True)
-    return (f"{site.domain} er live. Automatiske kørsler: {'oprettet ' + str(created) if created else 'på plads'}. "
+    return (f"{site.domain} er live. Events koblet på efter by: {placed['linked']}. Automatiske kørsler: "
+            f"{'oprettet ' + str(created) if created else 'på plads'}. "
             f"{dns}. Det kan tage et par minutter, før domænet viser det nye site.")
 
 

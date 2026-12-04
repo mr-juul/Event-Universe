@@ -48,6 +48,23 @@ def _sites_for_point(sites: list[sqlite3.Row], lat: float, lon: float) -> list[t
     return out
 
 
+def in_area(conn: sqlite3.Connection, site_id: str, event_id: str) -> bool:
+    """Whether an event lies in a site's area, by its coordinates or else its town, whether or not the site is
+    active yet (links are only made for active sites; this answers "will it be on the site once it is live")."""
+    site = conn.execute("SELECT * FROM sites WHERE site_id = ?", (site_id,)).fetchone()
+    event = conn.execute("SELECT latitude, longitude, city FROM events WHERE event_id = ?", (event_id,)).fetchone()
+    if site is None or event is None:
+        return False
+    if event["latitude"] is not None:
+        point = (event["latitude"], event["longitude"])
+    else:
+        town = geography.find_town(event["city"])
+        if town is None:
+            return False
+        point = (town["lat"], town["lon"])
+    return bool(_sites_for_point([site], *point))
+
+
 def unplaced(conn: sqlite3.Connection, *, today: date | None = None, limit: int = 2000) -> dict[str, Any]:
     """Upcoming events on no active site: without coordinates (by city text, with the town it matches) and with
     coordinates outside every site (by nearest town: the coverage gaps)."""
