@@ -297,6 +297,21 @@ def articles_for_event(conn: sqlite3.Connection, site: dict, event_id: str, toda
     return [a for a in articles(conn, site, today, preview=preview) if event_id in a["event_ids"]]
 
 
+def retired_article_target(conn: sqlite3.Connection, site_id: str, content_id: str, today: date) -> str | None:
+    """Where an article about one event that was taken down (it was only a listing) now lives: the event's own
+    page, or the calendar when the event is no longer shown."""
+    row = conn.execute("SELECT r.event_ids_json FROM content_items i JOIN content_revisions r ON r.content_id = "
+                       "i.content_id AND r.revision = i.current_revision WHERE i.content_id = ? AND i.content_type = "
+                       "'event_article' AND i.status = 'rejected' AND EXISTS (SELECT 1 FROM editorial_decisions d "
+                       "WHERE d.content_id = i.content_id AND d.reasons_json LIKE '%retired_thin_article%')",
+                       (content_id,)).fetchone()
+    if row is None:
+        return None
+    ids = json.loads(row[0] or "[]")[:1]
+    found = events_by_ids(conn, site_id, ids, today)
+    return found[0]["url"] if found else "/events"
+
+
 def events_by_ids(conn: sqlite3.Connection, site_id: str, ids: list[str], today: date) -> list[dict]:
     if not ids:
         return []

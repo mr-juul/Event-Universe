@@ -641,17 +641,21 @@ def posts_candidates(env: ToolEnv) -> list[dict]:
 
 
 @tool("event.write_text")
-def event_write_text(env: ToolEnv, event_id: str, text: str, model: str = "") -> dict:
-    """The event page's short text (shown instead of the rule-based one). Never changes the event itself."""
+def event_write_text(env: ToolEnv, event_id: str, text: str, model: str = "", generation: str = "ai") -> dict:
+    """The event page's text (shown instead of the rule-based one). Never changes the event itself. ``rules`` is the
+    organiser's own description read from the official page; it never replaces a text the AI wrote."""
     _event(env.conn, event_id)
-    text = " ".join(str(text).split())[:600]
+    if generation not in ("ai", "rules"):
+        raise ToolError("generation must be ai or rules")
+    text = " ".join(str(text).split())[:600 if generation == "ai" else 1100]
     if len(text) < 40:
         raise ToolError("the text is too short")
     with transaction(env.conn):
         env.conn.execute("INSERT INTO event_texts(event_id, text, generation, model, agent_id, created_at) VALUES "
-                         "(?, ?, 'ai', ?, ?, ?) ON CONFLICT(event_id) DO UPDATE SET text = excluded.text, "
-                         "model = excluded.model, created_at = excluded.created_at",
-                         (event_id, text, model[:80] or None, env.agent_id, iso(env.now)))
+                         "(?, ?, ?, ?, ?, ?) ON CONFLICT(event_id) DO UPDATE SET text = excluded.text, "
+                         "generation = excluded.generation, model = excluded.model, created_at = excluded.created_at "
+                         "WHERE excluded.generation = 'ai' OR event_texts.generation = 'rules'",
+                         (event_id, text, generation, model[:80] or None, env.agent_id, iso(env.now)))
     return {"event_id": event_id, "length": len(text)}
 
 

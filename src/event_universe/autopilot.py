@@ -214,7 +214,39 @@ def close_held_drafts(conn: sqlite3.Connection, *, actor: str, now: datetime | N
             audit.record(conn, actor, "content.rejected", "content", r["content_id"], {"reason": "held draft closed"},
                          now)
         closed += 1
-    return {"closed": closed, "approved": approved}
+    return {"closed": closed, "approved": approved, **retire_thin_articles(conn, actor=actor, now=now)}
+
+
+THIN_ARTICLE_WORDS = 150
+
+
+def retire_thin_articles(conn: sqlite3.Connection, *, actor: str, now: datetime | None = None) -> dict[str, Any]:
+    """An article about a single event that is really just its listing (the old template with "Hvornår/Hvor/Også
+    på", or too few words) is taken down: the event has its own page, and old addresses redirect there. Articles
+    imported from the site's previous website are left alone."""
+    from .agents.editorial import ContentStore
+    now = now or utc_now()
+    store = ContentStore(conn)
+    retired = 0
+    for r in conn.execute(
+            "SELECT i.content_id, i.current_revision, r.introduction, r.body FROM content_items i JOIN "
+            "content_revisions r ON r.content_id = i.content_id AND r.revision = i.current_revision WHERE "
+            "i.content_type = 'event_article' AND i.status = 'approved' AND NOT EXISTS (SELECT 1 FROM import_links l "
+            "WHERE l.target_type = 'article' AND l.target_id = i.content_id)").fetchall():
+        body = r["body"] or ""
+        words = len(re.findall(r"\w+", f"{r['introduction'] or ''} {body}"))
+        if words >= THIN_ARTICLE_WORDS and "## Hvornår" not in body and "## Også på" not in body:
+            continue
+        with transaction(conn):
+            conn.execute("UPDATE content_items SET status = 'rejected', updated_at = ? WHERE content_id = ? AND "
+                         "status = 'approved'", (iso(now), r["content_id"]))
+            store.record_decision(r["content_id"], r["current_revision"], "rejected", actor=actor,
+                                  reasons=[{"code": "retired_thin_article",
+                                            "detail": f"kun en eventomtale ({words} ord); eventsiden dækker den"}],
+                                  now=now)
+            audit.record(conn, actor, "content.retired", "content", r["content_id"], {"words": words}, now)
+        retired += 1
+    return {"retired": retired}
 
 
 def check_ticket_links(conn: sqlite3.Connection, *, actor: str, limit: int = 8,

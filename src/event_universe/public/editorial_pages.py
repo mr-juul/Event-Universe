@@ -7,6 +7,7 @@ approved articles), every component comes from public/editorial.py, and nothing 
 font. Missing data leaves a section out instead of showing an empty or misleading block."""
 from __future__ import annotations
 
+import re
 from datetime import date, timedelta
 from urllib.parse import urlencode
 
@@ -86,28 +87,43 @@ MONTHS = ("januar", "februar", "marts", "april", "maj", "juni", "juli", "august"
           "december")
 
 
+def _kind_noun(ev: dict) -> str:
+    category = (ev.get("category") or "").lower()
+    if any(k in category for k in ("musik", "music", "koncert", "pop", "rock", "jazz", "hiphop", "metal", "elektronisk",
+                                   "soul", "folk", "klassisk", "singer", "indie", "punk", "blues")):
+        return "koncerten"
+    if any(k in category for k in ("teater", "scene", "show", "forestilling", "musical", "opera")):
+        return "forestillingen"
+    return "arrangementet"
+
+
 def _short_text(ev: dict, city: str) -> str:
-    """A short factual text from the event's own data, for events whose source publishes no description."""
+    """A short factual text from the event's own data, for events whose source publishes no description. Written in
+    the old Eventcph style: the fact first (who, where, when), then what the reader should check before going."""
     try:
         day = date.fromisoformat(ev["start_date"])
-        when = f"{WEEKDAYS[day.weekday()]} d. {day.day}. {MONTHS[day.month - 1]}"
+        when = f"{WEEKDAYS[day.weekday()]} {day.day}. {MONTHS[day.month - 1]} {day.year}"
     except (KeyError, TypeError, ValueError):
         when = ""
-    when += f" kl. {ev['time'].replace(':', '.')}" if ev.get("time_known") and ev.get("time") else ""
     where = ev.get("venue") or ""
     town = ev.get("city") or city
-    text = f"{ev['title']} finder sted {when}".rstrip()
-    if where:
-        text += f" på {where}"
-    if town and town.casefold() not in where.casefold():
-        text += f" i {town}"
-    text += "."
-    if ev.get("category"):
-        text += f" Arrangementet hører under {ev['category'].lower()}."
+    place = where + (f" i {town}" if town and town.casefold() not in where.casefold() else "")
+    category = (ev.get("category") or "").lower()
+    music = any(k in category for k in ("musik", "koncert", "pop", "rock", "jazz", "hiphop", "metal", "elektronisk",
+                                        "soul", "folk", "klassisk", "singer"))
+    kind = "Koncerten" if music else "Forestillingen" if any(k in category for k in ("teater", "scene", "show")) \
+        else "Arrangementet"
+    title = ev["title"]
+    if place and where.casefold() not in title.casefold():
+        text = f"{title} er programsat på {place} {when}".rstrip() + "."
+    else:
+        text = f"{title} finder sted {when}".rstrip() + (f" i {town}" if town and not where else "") + "."
+    if ev.get("time_known") and ev.get("time"):
+        text += f" {kind} begynder kl. {ev['time'].replace(':', '.')} ifølge arrangøren."
     if ev.get("ticket_url"):
-        text += " Billetter kan købes via linket på siden."
+        text += " Billetter sælges via arrangørens billetside; tjek dørtider og billetstatus der, før du tager afsted."
     elif ev.get("official_url"):
-        text += " Se arrangørens side for billetter og flere detaljer."
+        text += " Se arrangørens side for billetter, tider og ændringer, før du tager afsted."
     return text
 
 
@@ -360,10 +376,14 @@ def event(eng, conn, ctx, event_id: str, slug: str | None, today: date, preview:
     crumbs.append((ev["title"], ""))
     hero = ed.event_hero(ev, layout="stage", city=city, crumbs=crumbs, official=True, link=False, kicker="")
     paragraphs = [p.strip() for p in (ev.get("description") or "").split("\n") if p.strip()]
-    written = conn.execute("SELECT text FROM event_texts WHERE event_id = ?", (ev["id"],)).fetchone()
+    written = conn.execute("SELECT text, generation FROM event_texts WHERE event_id = ?", (ev["id"],)).fetchone()
     if paragraphs and len(paragraphs[0]) <= 220:  # the hero already shows a first paragraph this short in full
         paragraphs = paragraphs[1:]
-    if written:  # the Event Enrichment agent's text (AI, from the event's own data) leads the page
+    organiser = ""
+    if written and written[1] == "rules":
+        # The organiser's own description from the official page: the facts first (house style), then their words.
+        paragraphs, organiser = [_short_text(ev, city)], written[0]
+    elif written:  # the Event Enrichment agent's text (AI, from the event's own data) leads the page
         paragraphs = [written[0]] + paragraphs
     elif not (ev.get("description") or "").strip():
         paragraphs = [_short_text(ev, city)]
@@ -372,6 +392,12 @@ def event(eng, conn, ctx, event_id: str, slug: str | None, today: date, preview:
     body = status + (ed.intro(paragraphs[0], dropcap=True) if paragraphs else "")
     if len(paragraphs) > 1:
         body += '<div class="ed-prose">' + "".join(f"<p>{E(p)}</p>" for p in paragraphs[1:]) + "</div>"
+    if organiser:
+        parts = re.split(r"(?<=[.!])\s+", organiser)
+        chunks = [" ".join(parts[i:i + 3]) for i in range(0, len(parts), 3)]
+        who = ev.get("venue") or "Arrangøren"
+        body += (f'<div class="ed-prose"><h2>Om {E(_kind_noun(ev))}</h2><p class="ed-caption">Sådan beskriver '
+                 f'{E(who)} det på sin egen side:</p>' + "".join(f"<p>{E(c)}</p>" for c in chunks) + "</div>")
     extra = (ev.get("images") or [])[1:2]
     body += "".join(ed.figure(img, size="wide") for img in extra)
     body += _event_links(ev, city)
@@ -429,6 +455,9 @@ def article(eng, conn, ctx, content_id: str, slug: str | None, today: date, prev
     site = ctx.site
     art = data.article(conn, _site_dict(site), content_id, today, preview=preview)
     if art is None:
+        moved = data.retired_article_target(conn, site.site_id, content_id, today)
+        if moved:
+            return page_cls(301, "", headers=[("Location", moved)], max_age=3600)
         raise not_found
     if slug != art["slug"]:
         return page_cls(301, "", headers=[("Location", art["url"])], max_age=3600)

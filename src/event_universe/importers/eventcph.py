@@ -898,6 +898,11 @@ EXTRA_PLACEMENTS = {
     # event pages are the most visited pages: a rectangle under the practical box (which then stops being sticky)
     "event-aside": {"page_type": "event", "position": "aside", "format": "rectangle", "partner": "adsense",
                     "active": True},
+    # wide units, at the owner's request: one after the event text, one full-width band before "Mere i …"
+    "event-after-body": {"page_type": "event", "position": "after_body", "format": "inline", "partner": "adsense",
+                         "active": True},
+    "event-before-related": {"page_type": "event", "position": "before_related", "format": "billboard",
+                             "partner": "adsense", "active": True},
 }
 
 

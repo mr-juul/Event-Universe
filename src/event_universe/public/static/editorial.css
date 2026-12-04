@@ -599,6 +599,8 @@ a.ed-chip[aria-current] .ed-chip-count { color: inherit; }
 .ed-ad-frame { display: grid; place-items: center; min-height: 250px; overflow: hidden; background: var(--eu-color-paper-deep); }
 .ed-ad--leaderboard { grid-template-columns: minmax(0, 320px); }
 .ed-ad--leaderboard .ed-ad-frame { min-height: 100px; }
+/* wide formats use the full width of their column (responsive AdSense units fill it): wider, better-paid ads */
+.ed-ad--billboard, .ed-ad--inline { grid-template-columns: minmax(0, 1fr); }
 .ed-ad--map { grid-template-columns: minmax(0, 1fr); }
 .ed-ad--map .ed-ad-frame { min-height: 380px; }
 .ed-ad--preview .ed-ad-frame { padding: var(--eu-space-2) var(--eu-space-3); border: var(--eu-border-hairline) dashed var(--eu-color-control); color: var(--eu-color-text-muted); text-align: center; }
@@ -688,7 +690,8 @@ a.ed-chip[aria-current] .ed-chip-count { color: inherit; }
   /* revision 2 */
   .ed-page-head-band { padding-block: var(--eu-space-9) var(--eu-space-8); }
   .ed-page-head-band--image::before { background: linear-gradient(to right, color-mix(in srgb, var(--eu-color-inverse) 88%, transparent), color-mix(in srgb, var(--eu-color-inverse) 55%, transparent) 50%, color-mix(in srgb, var(--eu-color-inverse) 15%, transparent)); }
-  .ed-ad--billboard, .ed-ad--leaderboard, .ed-ad--inline { grid-template-columns: minmax(0, 728px); }
+  .ed-ad--billboard, .ed-ad--inline { grid-template-columns: minmax(0, 1fr); }
+  .ed-ad--leaderboard { grid-template-columns: minmax(0, 728px); }
   .ed-ad--billboard .ed-ad-frame, .ed-ad--leaderboard .ed-ad-frame, .ed-ad--inline .ed-ad-frame { min-height: 90px; }
   .ed-ad--map .ed-ad-frame { min-height: 450px; }
   .ed-ad-size--mobile, .ed-ad-size--lg { display: none; }
@@ -715,7 +718,7 @@ a.ed-chip[aria-current] .ed-chip-count { color: inherit; }
   .ed-hero--poster .ed-hero-date { grid-column: span 4; }
   .ed-hero--poster .ed-hero-copy { grid-column: span 8; }
   /* revision 2: the billboard and the half page reach their desktop sizes */
-  .ed-ad--billboard { grid-template-columns: minmax(0, 970px); }
+  .ed-ad--billboard { grid-template-columns: minmax(0, 1fr); }
   .ed-ad--billboard .ed-ad-frame { min-height: 250px; }
   .ed-ad--halfpage .ed-ad-frame { min-height: 600px; }
   .ed-ad-size--md { display: none; }

@@ -33,7 +33,7 @@ def subheadline(content_type: str, dossiers: list[dict], theme: str = "") -> str
         place = venue or ""
         if venue and city and normalize_text(city) not in normalize_text(venue):
             place = f"{venue} i {city}"
-        return f"Det praktiske samlet: tid og sted{f' – {place}' if place else ''}"
+        return f"Om eventet, dato og billetter{f' – {place}' if place else ''}"
     places = sorted({d["facts"]["venue"]["value"] for d in dossiers if d["facts"]["venue"]["status"] == "confirmed"})
     lead = theme or "Programmet"
     if len(places) == 1:
@@ -50,8 +50,13 @@ def fact_box(dossiers: list[dict]) -> dict:
         for field in ("date", "time", "venue", "address"):
             fact = facts[field]
             if fact["status"] == "confirmed" and fact["value"] not in (None, ""):
+                value = str(fact["value"])
+                if field == "date" and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+                    from ..agents.editorial import da_date
+                    from datetime import date as _date
+                    value = da_date(_date.fromisoformat(value), year=True)
                 rows.append({"event": title if len(dossiers) > 1 else "", "label": fact["label"],
-                             "value": str(fact["value"]), "fact": f"{eid}:{field}", "sources": fact["sources"]})
+                             "value": value, "fact": f"{eid}:{field}", "sources": fact["sources"]})
     omitted = sorted({f["label"] for d in dossiers for f in d["facts"].values()
                       if f["status"] in ("partial", "unknown", "conflicting", "stale")})
     return {"title": "Fakta", "rows": rows[:24], "omitted": omitted,

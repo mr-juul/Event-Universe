@@ -11,8 +11,8 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from ..normalize import normalize_text
-from .editorial import (DRAFT_SCHEMA, RECOMMENDATION_TO_TYPE, compose, draft_from_ai, fact_bundle, score_event,
-                        verdict_from_checks)
+from .editorial import (DRAFT_SCHEMA, FEATURE_MIN_CHARS, MONTHS_DA, RECOMMENDATION_TO_TYPE, about_sentences, compose,
+                        draft_from_ai, fact_bundle, feature_material, score_event, verdict_from_checks)
 from .providers import LimitReached, ProviderManager, ProviderRequest, ProviderUnavailable, ProviderFailed
 from .registry import AgentDefinition
 from .research import (CANCEL_WORDS, SOLD_OUT_WORDS, contains_date, contains_time, json_ld_events, near_title,
@@ -232,6 +232,13 @@ def research_event(ctx: AgentContext, event_id: str, *, ttl_days: int) -> tuple[
                              "json_ld_images": [e["image"] for e in ld if e.get("image")],
                              "images": page["images"][:8], "license_links": page["license_links"],
                              "json_ld": [i for i in page["json_ld"] if "ImageObject" in str(i.get("@type"))][:5]})
+            if kind == "official" and checks["title"]:
+                # The organiser's own description of the event: the material for an article and the event page.
+                candidates = [page["text"], page["meta"].get("og:description", ""), page["meta"].get("description", "")]
+                candidates += [str(i.get("description") or "") for i in page["json_ld"] if isinstance(i, dict)]
+                about = max((about_sentences(t) for t in candidates), key=lambda s: len(" ".join(s)))
+                if about:
+                    findings.append({"kind": "organiser_text", "page": page["final_url"], "text": " ".join(about)})
             page_status = f"read ({kind}); title coverage {coverage:.0%}; checks {checks}"
             if cancelled and event["event_status"] != "cancelled":
                 result = ctx.tool("event.propose_update", event_id=event_id, field="event_status", value="cancelled",
@@ -328,7 +335,8 @@ EVENT_TEXT_SCHEMA = {"type": "object", "required": ["text"], "properties": {"tex
 def event_enrichment(ctx: AgentContext) -> dict:
     event_id = ctx.input["event_id"]
     event = ctx.tool("event.get", event_id=event_id)
-    text = _event_text(ctx, event)
+    research = ctx.tool("research.find", subject_key=f"event:{event_id}")
+    text = _event_text(ctx, event, research)
     title = event.get("display_title") or event["canonical_title"]
     category, basis = infer_category(title, event.get("venue_name"))
     performers = performers_from_title(title, category, event.get("venue_name"))
@@ -339,7 +347,6 @@ def event_enrichment(ctx: AgentContext) -> dict:
     candidates = ctx.tool("event.list_upcoming", days=120, title_contains=sorted(keys), limit=1000) if keys else []
     same_performer = [e["event_id"] for e in candidates if e["event_id"] != event_id and any(
         k in normalize_text(e.get("display_title") or e["canonical_title"]) for k in keys)]
-    research = ctx.tool("research.find", subject_key=f"event:{event_id}")
     provenance = [research["research_id"]] if research else []
     enrichment = {"category": category, "category_basis": basis, "performers": performers,
                   "performers_basis": "inference from the title", "same_venue_upcoming": len(same_venue),
@@ -361,17 +368,31 @@ def event_enrichment(ctx: AgentContext) -> dict:
     return {"event_id": event_id, "enrichment": enrichment, "proposals": proposals, "text": text}
 
 
-def _event_text(ctx: AgentContext, event: dict) -> str | None:
-    """With AI: a short, inviting Danish text for the event page, from the event's own data only."""
-    if not ctx.use_ai or event["event_status"] == "cancelled":
+def _event_text(ctx: AgentContext, event: dict, research: dict | None = None) -> str | None:
+    """The event page's text. With AI: a short Danish text in the house style from the event's own data and the
+    organiser's description. Without AI: the organiser's own description read from the official page."""
+    if event["event_status"] == "cancelled":
         return None
+    organiser = " ".join(feature_material(event, research))
+    if not ctx.use_ai:
+        if len(organiser) < 80 or (event.get("description") or "").strip():
+            return None  # the page already shows the listing's own description
+        ctx.tool("event.write_text", event_id=event["event_id"], text=organiser, generation="rules")
+        return organiser
     facts = {k: event.get(k) for k in ("canonical_title", "display_title", "start_datetime", "end_datetime",
                                         "time_precision", "venue_name", "city", "category", "organizer_name",
                                         "description", "price_text")}
-    out = ctx.try_ai("Skriv 2-3 sætninger (højst 420 tegn) på dansk, der præsenterer eventet for en besøgende: hvad "
-                     "det er, hvornår og hvor. Brug KUN de givne oplysninger. Ingen opfundne detaljer, ingen priser "
-                     "medmindre de står i data, ingen superlativer om popularitet.", facts, EVENT_TEXT_SCHEMA)
+    facts["organiser_description"] = organiser
+    out = ctx.try_ai("Skriv 2-3 sætninger (højst 420 tegn) på dansk, der præsenterer eventet for en besøgende, i "
+                     "samme nøgterne stil som det gamle eventcph.dk: først hvem, hvor og hvornår (fx 'Ideal Bar har "
+                     "programsat Junior Brown onsdag 9. december 2026.'), derefter hvad eventet er ud fra "
+                     "arrangørens egen beskrivelse. Brug KUN de givne oplysninger. Ingen opfundne detaljer, ingen "
+                     "priser medmindre de står i data, ingen klichéer eller superlativer om popularitet.", facts,
+                     EVENT_TEXT_SCHEMA)
     if not out or not str(out.get("text", "")).strip():
+        if len(organiser) >= 80 and not (event.get("description") or "").strip():
+            ctx.tool("event.write_text", event_id=event["event_id"], text=organiser, generation="rules")
+            return organiser
         return None
     text = " ".join(str(out["text"]).split())[:600]
     ctx.tool("event.write_text", event_id=event["event_id"], text=text, model=ctx.model or "")
@@ -428,6 +449,11 @@ def assess_event(ctx: AgentContext) -> list[dict]:
     threshold = float(settings["individual_article_threshold"])
     if recommendation == "individual_article" and score < threshold:
         recommendation, reason = "no_article", f"score {score} is below the threshold {threshold}"
+    material = len(" ".join(feature_material(event, research)))
+    if recommendation == "individual_article" and material < FEATURE_MIN_CHARS:
+        # An article is a real piece about a bigger event; a short listing is served by the event's own page.
+        recommendation, reason = "no_article", (f"the organiser's description has {material} usable characters "
+                                                f"(an article needs {FEATURE_MIN_CHARS}); the event page covers it")
     record = ctx.tool("opportunity.record", key=f"event:{event_id}", recommendation=recommendation,
                       title=event.get("display_title") or event["canonical_title"], event_ids=[event_id], score=score,
                       dimensions=dims, reasoning=reason + (f"; performers {relation['content']['performers']}"
@@ -454,7 +480,9 @@ def select_opportunities(ctx: AgentContext) -> list[dict]:
     candidates += [o for o in ctx.tool("opportunity.list", status="proposed", limit=15)
                    if o["opportunity_id"] not in known and o["recommendation"] != "no_article"]
     today = ctx.now.date().isoformat()
-    candidates = sorted([c for c in candidates if c["status"] == "proposed"], key=lambda c: -c["score"])
+    # Theme articles ("Julemarkeder i København") are the site's real articles: they go before plain roundups.
+    candidates = sorted([c for c in candidates if c["status"] == "proposed"],
+                        key=lambda c: (c["recommendation"] != "thematic_guide", -c["score"]))
     cap = int(ctx.tool("settings.read")["max_selected_opportunities_per_week"])
     already_selected = _selected_this_week(ctx)
     selected_now: list[dict] = []
@@ -504,6 +532,23 @@ def editorial_director(ctx: AgentContext) -> dict:
 
 
 # -- Trend Intelligence ----------------------------------------------------------------------------------------
+
+# (key, headline theme, words in title or category, minimum events, events in the article)
+_THEMES = (
+    ("julemarkeder", "Julemarkeder", ("julemarked", "christmas market", "julebasar", "juleby", "julemesse"), 3, 12),
+    ("koncerter", "Koncerter", ("koncert", "musik", "pop", "rock", "jazz", "hiphop", "metal", "elektronisk", "soul",
+                                "folk", "klassisk", "singer", "indie", "punk", "blues"), 8, 15),
+    ("teater", "Teater og forestillinger", ("teater", "forestilling", "musical", "opera", "ballet"), 4, 10),
+    ("standup", "Stand-up og comedy", ("stand-up", "standup", "comedy", "komik"), 3, 10),
+    ("udstillinger", "Udstillinger", ("udstilling", "fernisering", "exhibition"), 3, 10),
+    ("familie", "For børn og familier", ("familie", "børn", "barn", "kids"), 4, 10),
+)
+
+
+def _theme_match(event: dict, words: tuple[str, ...]) -> bool:
+    text = normalize_text(f"{event.get('display_title') or event['canonical_title']} {event.get('category') or ''}")
+    return any(normalize_text(w) in text for w in words)
+
 
 def trend_intelligence(ctx: AgentContext) -> dict:
     window = int(ctx.input.get("window_days") or ctx.tool("settings.read")["trend_window_days"])
@@ -556,6 +601,18 @@ def trend_intelligence(ctx: AgentContext) -> dict:
         if len(seasonal) >= 3:
             propose(f"theme:jul:{today.year}", "thematic_guide", "Julens arrangementer", seasonal[:12],
                     f"{len(seasonal)} Christmas-themed events in the window (seasonal pattern)")
+    # Theme articles like the old site's "Koncerter i København og omegn": several events, one real article.
+    for key, title, words, minimum, size in _THEMES:
+        members = [e for e in events if _theme_match(e, words)]
+        if key == "koncerter":
+            month = today if today.day <= 20 else (today.replace(day=1) + timedelta(days=32)).replace(day=1)
+            members = [e for e in members if e["start_date"][:7] == month.isoformat()[:7]]
+            title = f"Koncerter i {MONTHS_DA[month.month - 1]}"
+        if len(members) >= minimum:
+            richest = sorted(members, key=lambda e: -len(e.get("long_description") or e.get("description") or ""))
+            chosen = sorted(richest[:size], key=lambda e: (e["start_date"], e.get("start_datetime") or ""))
+            propose(f"theme:{key}:{today.strftime('%Y-%m')}", "thematic_guide", title, chosen,
+                    f"{len(members)} events in the theme '{title}' within {window} days")
 
     # One coverage lookup for every candidate (was one per candidate), then the strongest candidates are recorded
     # first so a busy period can never exhaust the tool budget before the activity signal and the scan are saved.
@@ -600,6 +657,21 @@ def trend_intelligence(ctx: AgentContext) -> dict:
 
 # -- Journalist ---------------------------------------------------------------------------------------------
 
+# The house style of the old eventcph.dk, which the owner wants on every site.
+JOURNALIST_STYLE = (
+    "Du skriver for et dansk eventsite i samme stil som det gamle eventcph.dk: nøgternt, konkret og troværdigt, som "
+    "en lokal kulturredaktion ('Af redaktionen'). Første sætning giver det vigtigste fakta: hvem, hvor og hvornår "
+    "(fx 'VEGA har programsat Chelsea Wolfe i Store VEGA onsdag 25. november 2026.'). Beskriv derefter eventet ud fra "
+    "arrangørens egen omtale (feltet 'about') og tilskriv den ('VEGA beskriver koncerten som …'). Afslut med en "
+    "praktisk liste med linjer der starter med '- ' (Dato, Tid, Sted, Billetter). Ingen klichéer, ingen superlativer, "
+    "ingen påstande om popularitet eller udsolgt, ingen opfundne detaljer, citater eller priser. "
+    "content_type 'event_article' er en rigtig artikel om ét større event: 250-450 ord i 3-4 afsnit med "
+    "mellemrubrikker; nævn ikke andre events. Guides (alle andre typer) er temaartikler: en indledning på 2-3 "
+    "sætninger om temaet og derefter ét afsnit pr. event med overskrift = eventets titel, 1-2 sætninger om eventet "
+    "og en kort praktisk liste. Overskrifter skal være naturlige, fx 'Julemarkeder i København' eller "
+    "'Chelsea Wolfe i Store VEGA' – ikke datoer i overskriften.")
+
+
 def journalist(ctx: AgentContext) -> dict:
     content_id = ctx.input["content_id"]
     item = ctx.tool("content.get", content_id=content_id)
@@ -621,28 +693,17 @@ def journalist(ctx: AgentContext) -> dict:
     feedback = ctx.input.get("feedback", [])
     previous = item["draft"]
     content_type = item["content_type"]
-    related = []
     duplicate = any(f["check"] == "duplicate_content" for f in feedback)
-    if content_type == "event_article" and bundles[0].get("venue_id") and not duplicate:
-        venue = ctx.tool("venue.get", venue_id=bundles[0]["venue_id"])
-        for other in ctx.tool("event.list_upcoming", days=45, venue_id=bundles[0]["venue_id"])[:10]:
-            if other["event_id"] in opportunity["event_ids"] or other["start_date"] <= ctx.now.date().isoformat():
-                continue
-            research = ctx.tool("research.find", subject_key=f"event:{other['event_id']}")
-            if research and research["findings"][0]["verification"] == "verified":
-                related.append(fact_bundle(other, research, venue))
-            if len(related) == 3:
-                break
-    output = ctx.try_ai("Write the draft as JSON. Cite fact ids (event_id:key) for every claim.",
+    output = ctx.try_ai(JOURNALIST_STYLE + " Svar som JSON. Angiv fakta-id'er (event_id:nøgle) for hver påstand.",
                         {"content_type": content_type, "language": item["language"], "theme": opportunity["title"],
-                         "facts": bundles, "related_events": related, "feedback": feedback,
+                         "facts": bundles, "feedback": feedback,
                          "previous_headline": previous["headline"] if previous else None}, DRAFT_SCHEMA)
     if output is not None:
-        draft, generation = draft_from_ai(output, bundles + related), "ai"
+        draft, generation = draft_from_ai(output, bundles), "ai"
     else:
         variant = 1 if duplicate else 0
-        draft, generation = compose(content_type, bundles, theme=opportunity["title"], variant=variant,
-                                    related=related), "deterministic"
+        draft, generation = compose(content_type, bundles, theme=opportunity["title"], variant=variant), \
+            "deterministic"
     if previous:
         draft["image_refs"] = previous["image_refs"]
     # Article structure from the research dossiers: underrubrik and a fact box of confirmed facts only.

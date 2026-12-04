@@ -58,6 +58,16 @@ class DemoError(ValueError):
     pass
 
 
+# A fictional organiser text long enough for a single-event article (shorter listings get only an event page).
+DEMO_TEXT = (
+    "Fiktivt demo-event (DEMO FIXTURE). Denne tekst er skrevet til demonstrationen af Event Universe og beskriver "
+    "ikke et rigtigt arrangement. Arrangøren præsenterer en aften med levende musik i en lille sal med god akustik. "
+    "Programmet blander kendte værker med nye kompositioner, som musikerne har arbejdet med gennem efteråret. "
+    "Salen åbner i god tid før start, og der er siddepladser til alle med billet. Baren holder åbent før og efter "
+    "koncerten. Musikerne fortæller undervejs om værkerne og om, hvordan de er blevet til. Aftenen slutter med et "
+    "kort ekstranummer, hvis publikum ønsker det. Arrangementet passer til alle, der holder af akustisk musik.")
+
+
 class FixtureReader:
     """In-memory pages for the demo; anything else is 'not found'. Nothing reaches the network."""
 
@@ -117,7 +127,7 @@ def build(output: Path, *, replace: bool = False, real_database: Path | None = N
                 source_id=SOURCE if state_time else LISTING, external_id=key, title=full, start_datetime=start,
                 venue_name=venue, city=city,
                 latitude=lat, longitude=lon, category=category, official_event_url=url,
-                description="Fiktivt demo-event (DEMO FIXTURE)."), actor="demo", now=now).event_id
+                description=DEMO_TEXT), actor="demo", now=now).event_id
         conn.execute("UPDATE jobs SET run_after = ?, created_at = ? WHERE state = 'queued'", (iso(now), iso(now)))
         reader = FixtureReader(pages, lambda: now)
         orchestrator = Orchestrator(conn, manager=ProviderManager(conn, NoAIProvider(), env={}, clock=lambda: now),

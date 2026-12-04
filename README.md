@@ -134,8 +134,16 @@ der før ventede i Review-køen:
   forrest, derefter dit eget valg; ellers vælger systemet den nyeste artikel med billede (ellers ugens bedste event).
 - **Eventsider:** alle events har deres egen side med kort tekst (også når kilden ingen tekst har), billetlink,
   arrangørens side, "Find vej" og links til flere events – og en annonceplads under praktisk-boksen.
-- **Flere annoncer:** forside (før agendaen), eventoversigt (efter "Udvalgt lige nu"), artikeloversigten,
-  eventsider og i slutningen af artikler – automatisk tilføjet sites, der allerede kører godkendte AdSense-annoncer.
+  Research-agenten læser arrangørens egen omtale på den officielle eventside, og den vises på eventsiden ("Sådan
+  beskriver VEGA det på sin egen side").
+- **Artikler er rigtige artikler:** enten om ét større event, hvor arrangøren har skrevet nok til en egentlig
+  artikel, eller temaartikler med flere events ("Julemarkeder i København", "Koncerter i december", "Teater og
+  forestillinger", "Stand-up og comedy", "Udstillinger", "For børn og familier"). Et almindeligt event får kun sin
+  eventside. Ældre artikler, der kun var en eventomtale, tages ned automatisk, og deres adresse sender videre
+  (301) til eventsiden. Skrivestilen er det gamle eventcph.dk's: fakta først, arrangørens omtale, en praktisk liste.
+- **Flere og bredere annoncer:** forside (før agendaen), eventoversigt (efter "Udvalgt lige nu"), artikeloversigten,
+  eventsider (efter teksten og et bredt bånd før "Mere i …") og i artikler. Brede annoncer fylder hele kolonnens
+  bredde. De tilføjes automatisk til sites, der allerede kører godkendte AdSense-annoncer.
 
 ## Data og backup
 

@@ -60,6 +60,52 @@ def sentences(text: str) -> list[str]:
     return [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", text) if s.strip() and not s.startswith("##")]
 
 
+# -- the organiser's own description as writing material ------------------------------------------------------------
+
+_EN = {"the", "and", "with", "of", "is", "for", "their", "this", "will", "from", "you", "your", "are", "was"}
+_DA = {"og", "med", "er", "på", "til", "det", "den", "som", "har", "af", "en", "et", "fra", "der", "sin", "sit"}
+QUOTE_MARKS = "„“”\"»«"
+# Page furniture that is not about the event (newsletters, cookies, accounts, sharing).
+NOISE = ("cookie", "nyhedsbrev", "tilmeld", "privatliv", "samtykke", "javascript", "browser", "log ind", "kurv",
+         "abonn", "følg os", "del på", "giver besked", "newsletter", "kalenderen")
+# Without the organiser's own text a single event has an event page, not an article.
+FEATURE_MIN_CHARS = 600
+
+
+def about_sentences(text: str, *, limit: int = 1100) -> list[str]:
+    """Usable sentences from an organiser's description: Danish, no numbers (dates and prices come from the verified
+    facts), no quotes, no popularity claims, clichés, links or page furniture. What is left describes the event in the
+    organiser's own words and can be printed as such."""
+    out: list[str] = []
+    total = 0
+    for raw in re.split(r"(?<=[.!])\s+|\n+", re.sub(r"<[^>]+>", " ", text or "")):
+        s = " ".join(raw.split())
+        lower = s.lower()
+        words = set(re.findall(r"[a-zæøå]+", lower))
+        if not 30 <= len(s) <= 320 or s[-1:] not in ".!" or not s[:1].isupper() or re.search(r"\d", s) \
+                or any(q in s for q in QUOTE_MARKS) or "?" in s:
+            continue
+        if "http" in lower or "www." in lower or "@" in s or len(words & _EN) > len(words & _DA):
+            continue
+        if any(c in lower for c in CLICHES + POPULARITY + PROCESS_WORDS + NOISE):
+            continue
+        if s in out:
+            continue
+        if total + len(s) > limit:
+            break
+        out.append(s)
+        total += len(s) + 1
+    return out
+
+
+def feature_material(event: dict, research: dict | None = None) -> list[str]:
+    """The best organiser description of an event: from the source listing, or the text the research agent read on
+    the official event page (most listings carry no description at all)."""
+    texts = [event.get("long_description") or "", event.get("description") or ""]
+    texts += [f.get("text") or "" for f in (research or {}).get("findings", []) if f.get("kind") == "organiser_text"]
+    return max((about_sentences(t) for t in texts), key=lambda s: len(" ".join(s)))
+
+
 # -- fact bundles -----------------------------------------------------------------------------------------
 
 def fact_bundle(event: dict, research: dict | None, venue: dict | None) -> dict:
@@ -88,6 +134,8 @@ def fact_bundle(event: dict, research: dict | None, venue: dict | None) -> dict:
         "official_url": pick("official_url", event.get("official_event_url")),
         "ticket_url": pick("ticket_url", event.get("ticket_url")),
         "status": pick("status", "cancelled" if event.get("event_status") == "cancelled" else "scheduled"),
+        "about": pick("about", " ".join(feature_material(event, research))),
+        "category": pick("category", event.get("category")),
         "venue_id": event.get("venue_id"),
         "research_id": (research or {}).get("research_id"),
         "verification": ((research or {}).get("findings") or [{}])[0].get("verification")
@@ -123,19 +171,47 @@ def _where(bundle: dict) -> str:
     return venue or city or ""
 
 
-_NOUNS = (("koncert", "koncerter"), ("musik", "koncerter"), ("sport", "sportsbegivenheder"),
-          ("famil", "oplevelser for hele familien"), ("børn", "oplevelser for børn"), ("teater", "forestillinger"),
-          ("scene", "forestillinger"), ("jul", "juleoplevelser"), ("udstilling", "udstillinger"),
+_NOUNS = (("julemarked", "julemarkeder"), ("koncert", "koncerter"), ("musik", "koncerter"),
+          ("sport", "sportsbegivenheder"), ("famil", "oplevelser for hele familien"), ("børn", "oplevelser for børn"),
+          ("teater", "forestillinger"), ("scene", "forestillinger"), ("stand", "stand-up-shows"),
+          ("comedy", "comedy-shows"), ("jul", "juleoplevelser"), ("udstilling", "udstillinger"),
           ("kunst", "udstillinger"), ("festival", "festivaler"), ("marked", "markeder"), ("mad", "madoplevelser"),
           ("foredrag", "foredrag"))
+_MUSIC = ("musik", "music", "koncert", "concert", "pop", "rock", "jazz", "hiphop", "metal", "elektronisk", "soul", "folk",
+          "klassisk", "singer", "indie", "punk", "blues", "country")
+
+
+def _noun(theme: str, content_type: str = "") -> str:
+    key = normalize_text(theme or "")
+    return next((n for k, n in _NOUNS if normalize_text(k) in key), "arrangementer")
+
+
+def _kind(bundle: dict) -> str:
+    category = normalize_text(bundle.get("category", {}).get("value") or "")
+    if any(k in category for k in _MUSIC):
+        return "koncerten"
+    if any(k in category for k in ("teater", "scene", "forestilling", "musical", "opera", "ballet", "show")):
+        return "forestillingen"
+    if any(k in category for k in ("udstilling", "kunst", "museum")):
+        return "udstillingen"
+    return "arrangementet"
+
+
+def _city(bundles: list[dict]) -> str:
+    cities = [b["city"]["value"] for b in bundles if "city" in b]
+    return max(set(cities), key=cities.count).split(" ")[0] if cities else ""
+
+
+# Editorial themes (Trend Intelligence) that read as headlines on their own; other labels are internal.
+HEADLINE_THEMES = ("Julemarkeder", "Koncerter i ", "Teater og forestillinger", "Stand-up og comedy", "Udstillinger",
+                   "For børn og familier", "Julens arrangementer")
 
 
 def _headline(content_type: str, label: str, theme: str, bundles: list[dict], first: date, last: date,
               variant: int) -> str:
-    """A reader's headline from the verified facts only: how many of what, where and when."""
-    noun = next((n for key, n in _NOUNS if key in normalize_text(theme or "")), "arrangementer")
-    cities = [b["city"]["value"] for b in bundles if "city" in b]
-    city = max(set(cities), key=cities.count).split(" ")[0] if cities else ""
+    """A reader's headline from the verified facts only: what, where and when."""
+    noun = _noun(theme)
+    city = _city(bundles)
     if first == last:
         span = da_date(first)
     elif first.month == last.month:
@@ -151,6 +227,10 @@ def _headline(content_type: str, label: str, theme: str, bundles: list[dict], fi
         return f"Ugen{place}: {count} {noun} {span}" if variant == 0 else f"{count} {noun}{place} {span}"
     if content_type in ("venue_feature", "artist_feature"):
         return f"{label}: {count} {noun} {span}" if variant == 0 else f"{label} {span}: {count} {noun}"
+    if theme and theme.startswith(HEADLINE_THEMES) and not re.search(r"\d", theme):
+        # "Julemarkeder i København", like the old site's "Koncerter i København og omegn"
+        named = theme if not city or normalize_text(city) in normalize_text(theme) else f"{theme}{place}"
+        return named if variant == 0 else f"{named}: {span}"
     return f"{count} {noun}{place} {span}" if variant == 0 else f"{span[0].upper()}{span[1:]}: {count} {noun}{place}"
 
 
@@ -164,77 +244,76 @@ def compose(content_type: str, bundles: list[dict], *, theme: str = "", variant:
     claims: list[dict] = []
     sections: list[dict] = []
     if content_type == "event_article":
+        # A feature on one bigger event, in the old Eventcph style: the fact first, then the event in the organiser's
+        # own words, then the practical list. Other events never fill it up: they have their own event pages.
         b = bundles[0]
-        title, where, when = b["title"]["value"], _where(b), _when(b)
+        title, where = b["title"]["value"], _where(b)
         venue = b.get("venue", {}).get("value", "")
-        headline = title if venue and normalize_text(venue) in normalize_text(title) else f"{title} i {venue}".strip()
-        headline = f"{headline}: {da_date(date.fromisoformat(b['date']['value']))}" if variant == 0 \
-            else f"{da_date(date.fromisoformat(b['date']['value']), weekday=False).capitalize()}: {headline}"
-        intro = f"{title} kommer til {where} {when}." if where else f"{title} finder sted {when}."
-        if venue and set(normalize_text(venue).split()) <= set(normalize_text(title).split()):
-            intro = f"{title} finder sted {when}."  # the title already names the venue
-        claims.append(_claim(intro, b, "title", "date", "time", "venue", "city"))
-        day = da_date(date.fromisoformat(b["date"]["value"]))
-        what = [f"Arrangementet begynder {da_time(b['time']['value'])} {day}." if "time" in b
-                else f"Arrangementet finder sted {day}."]
-        claims.append(_claim(what[0], b, "date", "time"))
+        day = date.fromisoformat(b["date"]["value"])
+        full = da_date(day, year=True)
+        in_title = bool(venue) and normalize_text(venue) in normalize_text(title)
+        headline = title if in_title or not venue else f"{title} på {venue}"
+        if variant:
+            headline = f"{headline}: {da_date(day, weekday=False)}"
+        intro = f"{title} er programsat på {where} {full}." if where and not in_title else \
+            f"{title} finder sted {full}."
+        claims.append(_claim(intro, b, "title", "date", "venue", "city"))
+        about = sentences(b["about"]["value"]) if "about" in b else []
+        if about:
+            paragraphs = [" ".join(about[i:i + 3]) for i in range(0, len(about), 3)]
+            claims.extend(_claim(p, b, "about") for p in paragraphs)
+            who = venue or "Arrangøren"
+            sections.append({"heading": f"Om {_kind(b)}",
+                             "text": f"Sådan beskriver {who} {_kind(b)}:\n\n" + "\n\n".join(paragraphs)})
+        lines = [_claim(f"Dato: {full[0].upper()}{full[1:]}.", b, "date")]
+        if "time" in b:
+            lines.append(_claim(f"Start: {da_time(b['time']['value'])} ifølge arrangøren.", b, "time"))
+        else:
+            lines.append({"text": "Tid: Se arrangørens side for dørtider og start.", "facts": [], "sources": []})
         if "end_date" in b and b["end_date"]["value"] != b["date"]["value"]:
-            end_text = f"Det løber frem til {da_date(date.fromisoformat(b['end_date']['value']))}."
-            what.append(end_text)
-            claims.append(_claim(end_text, b, "end_date"))
-        sections.append({"heading": "Hvornår", "text": " ".join(what)})
+            end = da_date(date.fromisoformat(b["end_date"]["value"]), year=True)
+            lines.append(_claim(f"Sidste dag: {end[0].upper()}{end[1:]}.", b, "end_date"))
         if venue:
             parts = [venue] + [b[k]["value"] for k in ("address", "city") if k in b]
-            place = f"Stedet er {', '.join(parts)}."
-            claims.append(_claim(place, b, "venue", "address", "city"))
-            sections.append({"heading": "Hvor", "text": place})
-        practical = []
+            lines.append(_claim(f"Sted: {', '.join(parts)}.", b, "venue", "address", "city"))
         if "ticket_url" in b:
-            practical.append("Billetter sælges via arrangørens billetside.")
-            claims.append(_claim(practical[-1], b, "ticket_url"))
-        if "official_url" in b:
-            practical.append("Det fulde program og de seneste oplysninger findes på arrangørens side.")
-            claims.append(_claim(practical[-1], b, "official_url"))
-        if practical:
-            sections.append({"heading": "Billetter og praktisk", "text": " ".join(practical)})
-        if related and venue:
-            lines = []
-            for index, r in enumerate(sorted(related, key=lambda x: x["date"]["value"])[:3]):
-                line = [f"{r['title']['value']} {_when(r)}.", f"{_when(r)[0].upper()}{_when(r)[1:]}: {r['title']['value']}.",
-                        f"Senere følger {r['title']['value']} {_when(r)}."][index % 3]
-                lines.append(line)
-                claims.append(_claim(line, r, "title", "date", "time"))
-            sections.append({"heading": f"Også på {venue}", "text": " ".join(lines)})
-            bundles = bundles + related[:3]
+            lines.append(_claim("Billetter: Sælges via arrangørens billetside.", b, "ticket_url"))
+        elif "official_url" in b:
+            lines.append(_claim("Billetter: Se arrangørens officielle side.", b, "official_url"))
+        claims.extend(c for c in lines if c["facts"])
+        sections.append({"heading": "Dato og praktisk information", "text": "\n".join(f"- {c['text']}" for c in lines)})
+        sections.append({"heading": "Før du tager afsted",
+                         "text": "Tider og billetstatus kan ændre sig. Arrangørens aktuelle oplysninger gælder, så tjek "
+                                 "dem på arrangørens side, før du tager afsted."})
     else:
         first, last = date.fromisoformat(bundles[0]["date"]["value"]), date.fromisoformat(bundles[-1]["date"]["value"])
-        span = da_date(first, weekday=False) if first == last else \
-            f"{da_date(first, weekday=False)} til {da_date(last, weekday=False)}"
+        span = da_date(first) if first == last else \
+            f"fra {da_date(first, weekday=False)} til {da_date(last, weekday=False)}"
         label = {"weekend_guide": "Weekendguide", "weekly_roundup": "Ugens arrangementer",
                  "venue_feature": f"Programmet på {theme}" if theme else "Programmet",
                  "artist_feature": theme or "På scenen", "thematic_guide": theme or "Guide",
                  "trend_article": theme or "Tendens", "local_news": theme or "Nyt"}.get(content_type, "Guide")
         headline = _headline(content_type, label, theme, bundles, first, last, variant)
-        intro = f"Her er {len(bundles)} arrangementer fra {span}."
-        claims.append({"text": intro, "facts": [f"{b['event_id']}:date" for b in bundles],
+        city = _city(bundles)
+        intro = (f"Et udvalg af {len(bundles)} {_noun(theme, content_type)}{f' i {city}' if city else ''} {span}. "
+                 "Tjek arrangørens side for billetter og ændringer, før du tager afsted.")
+        claims.append({"text": intro.split(". Tjek")[0] + ".", "facts": [f"{b['event_id']}:date" for b in bundles],
                        "sources": sorted({r for b in bundles for r in b["date"]["sources"]})})
-        for index, b in enumerate(bundles):
+        for b in bundles:
             title, when, where = b["title"]["value"], _when(b), _where(b)
-            at = f" på {where}" if where else ""
-            text = [f"{title} finder sted {when}{at}.", f"{when[0].upper()}{when[1:]} er der {title}{at}.",
-                    f"{title} kan opleves{at} {when}.", f"{title} står på programmet {when}{at}."][index % 4]
-            claims.append(_claim(text, b, "title", "date", "time", "venue", "city"))
-            extra = []
-            if "address" in b:
-                extra.append([f"Adressen er {b['address']['value']}.", f"Det sker på {b['address']['value']}.",
-                              f"Find vej til {b['address']['value']}.",
-                              f"Stedet ligger på {b['address']['value']}."][index % 4])
-                claims.append(_claim(extra[-1], b, "address"))
+            about = sentences(b["about"]["value"])[:2] if "about" in b else []
+            teaser = " ".join(about) if len(" ".join(about)) <= 330 else (about[0] if about else "")
+            lines = [_claim(f"Dato: {when[0].upper()}{when[1:]}.", b, "date", "time")]
+            if where:
+                address = f", {b['address']['value']}" if "address" in b else ""
+                lines.append(_claim(f"Sted: {where}{address}.", b, "venue", "city", "address"))
             if "ticket_url" in b:
-                extra.append(["Billetter sælges via arrangørens billetside.", "Der er billetsalg via arrangøren.",
-                              "Billetter kan købes hos arrangøren.", "Arrangøren står for billetsalget."][index % 4])
-                claims.append(_claim(extra[-1], b, "ticket_url"))
-            sections.append({"heading": title, "text": " ".join([text] + extra)})
+                lines.append(_claim("Billetter: Via arrangørens billetside.", b, "ticket_url"))
+            if teaser:
+                claims.append(_claim(teaser, b, "about"))
+            claims.extend(lines)
+            text = (f"{teaser}\n\n" if teaser else "") + "\n".join(f"- {c['text']}" for c in lines)
+            sections.append({"heading": title, "text": text})
     body = "\n\n".join(f"## {s['heading']}\n{s['text']}" for s in sections)
     return {"headline": headline[:150], "introduction": intro, "body": body, "sections": sections,
             "claims": claims, "event_ids": [b["event_id"] for b in bundles],
@@ -656,7 +735,8 @@ def editorial_checks(draft: dict, *, events: dict[str, dict], venues: dict[str, 
         if attached else "no image attached (allowed; flagged for the image desk)",
         f"Detach images without documented licence: {unclear}")
     cliches = [c for c in CLICHES if c in lower]
-    starts = [" ".join(s.split()[:3]).lower() for s in sentences(draft["body"])]
+    # Fact lists ("- Dato: …") repeat their labels by design; only running text counts as repetitive.
+    starts = [" ".join(s.split()[:3]).lower() for s in sentences(draft["body"]) if not s.startswith("- ")]
     limit = 3 if content_type == "event_article" else 4
     repeated = sorted({s for s in starts if starts.count(s) >= limit and len(s.split()) == 3})
     add("repetitive_language", not cliches and not repeated,
@@ -673,7 +753,7 @@ def editorial_checks(draft: dict, *, events: dict[str, dict], venues: dict[str, 
     add("process_language", not process, f"process wording {process}",
         f"Write the facts directly; remove {process}")
     words = len(re.findall(r"\w+", draft["introduction"] + " " + draft["body"]))
-    minimum = 45 if content_type == "event_article" else 20 * max(1, len(events))
+    minimum = 120 if content_type == "event_article" else 20 * max(1, len(events))
     answers = {"when": bool(DATE_PHRASE.search(text)), "where": bool(expected) and not missing,
                "what": bool(draft["headline"].strip())}
     add("editorial_value", words >= minimum and len(draft["sections"]) >= 2 and all(answers.values()),
