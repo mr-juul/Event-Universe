@@ -43,13 +43,16 @@ def evaluate(conn: sqlite3.Connection, content_id: str, site: dict, today: date)
                          f"exception #{exception['exception_id']} is {exception['status'].replace('_', ' ')}"
                          if exception else "no exception for this site"))
     events = [dict(r) for r in conn.execute(
-        "SELECT e.event_id, e.canonical_title, e.start_date, e.event_status, e.ticket_url, l.distance_km FROM events e "
+        "SELECT e.event_id, e.canonical_title, e.start_date, e.end_datetime, e.event_status, e.ticket_url, "
+        "l.distance_km FROM events e "
         "LEFT JOIN event_site_links l ON l.event_id = e.event_id AND l.site_id = ? AND l.active = 1 WHERE e.event_id "
         "IN (SELECT value FROM json_each(?))", (site["site_id"], json.dumps(event_ids)))]
     inside = [e for e in events if e["distance_km"] is not None]
     checks.append(_check("geographic_relevance", bool(events) and len(inside) == len(events),
                          f"{len(inside)} of {len(events)} events lie within {site['radius_km']:g} km of the site centre"))
-    upcoming = [e for e in events if e["start_date"] >= today.isoformat() and e["event_status"] != "cancelled"]
+    # an event that is still running (an exhibition, a season) is as current as one that has not started
+    upcoming = [e for e in events if max(e["start_date"], (e["end_datetime"] or "")[:10]) >= today.isoformat()
+                and e["event_status"] != "cancelled"]
     cancelled = [e["canonical_title"] for e in events if e["event_status"] == "cancelled"]
     checks.append(_check("article_current", bool(upcoming) and not cancelled,
                          f"cancelled: {', '.join(cancelled)}" if cancelled else

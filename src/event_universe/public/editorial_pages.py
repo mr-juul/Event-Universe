@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from urllib.parse import urlencode
 
-from . import components as c, data, editorial as ed, seo
+from . import ads as ads_mod, components as c, data, editorial as ed, seo
 
 E = c.e
 
@@ -208,6 +208,9 @@ def listing(eng, conn, ctx, params: dict, today: date, preview: bool, *, title: 
     intro = f"Viser {shown_from}–{shown_to} af {total} events." if total > size else ""
     paging = _pager(base, {"q": q, "category": category, "when": when if base == "/events" and when != "all" else "",
                            "sort": sort if sort != "date" else ""}, page_no, pages)
+    ad = ads_mod.slot(eng.ads(ctx, preview), "listing", "in_agenda") if events else ""
+    if ad:
+        parts.append(_band(ad, "ed-section--tight"))
     parts.append(_band(ed.collection("Alle events" if plain else "Resultater", events, kicker="Efter dato",
                                      intro_text=intro, layout="agenda", city=city, today=today, size="display",
                                      empty_text="Ingen events matcher dine valg. Prøv en anden kategori eller periode.")
@@ -305,13 +308,19 @@ def article(eng, conn, ctx, content_id: str, slug: str | None, today: date, prev
     crumbs = [("Forside", "/"), ("Artikler", "/articles"), (art["headline"], "")]
     hero = ed.article_hero({**art, "image": cover}, crumbs=crumbs, layout="cover")
     blocks = []
+    if art.get("archived"):
+        blocks.append('<p class="ed-notice" role="note">Arkiv: Artiklen er overført fra det tidligere website og '
+                      "opdateres ikke længere. Tjek arrangørens aktuelle information.</p>")
+    ad_state = eng.ads(ctx, preview)
     if art.get("sections"):
+        from ..site_management.legal import body_html
         written = 0
         for sec in art["sections"]:
             if sec.get("quote"):
                 blocks.append(ed.pull_quote(sec["quote"], sec.get("cite", "")))
                 continue
-            blocks.append(f'<div class="ed-prose"><h2>{E(sec.get("heading"))}</h2><p>{E(sec.get("text"))}</p></div>')
+            heading = f'<h2>{E(sec.get("heading"))}</h2>' if sec.get("heading") else ""
+            blocks.append(f'<div class="ed-prose">{heading}{body_html(sec.get("text") or "")}</div>')
             written += 1
             if written == 1 and (art.get("fact_box") or {}).get("rows"):
                 box = art["fact_box"]
@@ -320,6 +329,8 @@ def article(eng, conn, ctx, content_id: str, slug: str | None, today: date, prev
                                                   if r.get("event") else "")) for r in box["rows"][:8]]))
             if written == 2 and rest:
                 blocks.append(ed.figure(rest[0], size="wide"))
+            if ad_state and written % 2 == 0 and written < len(art["sections"]):
+                blocks.append(ads_mod.slot(ad_state, "article", "in_body", index=written))
     else:
         blocks.append('<div class="ed-prose">' + "".join(
             f"<h2>{E(b[3:])}</h2>" if b.startswith("## ") else f"<p>{E(b)}</p>"
@@ -349,17 +360,53 @@ def article(eng, conn, ctx, content_id: str, slug: str | None, today: date, prev
 
 # -- information pages and errors --------------------------------------------------------------------------------------
 
-def info_page(eng, ctx, doc: dict, preview: bool):
+def info_page(eng, ctx, doc: dict, preview: bool, *, extra_html: str = ""):
     from ..site_management import legal
     crumbs = [("Forside", "/"), (doc["title"], doc["path"])]
     first = next((s["text"] for s in doc["sections"] if s["text"].strip()), "")
     version = f'<p class="ed-caption">Version {E(doc["version"])}</p>' if doc.get("version") else ""
     main = (ed.page_head(doc["title"], kicker=ctx.site.name or ctx.site.domain)
             + _band(f'<div class="ed-prose" data-component="info_page" data-page="{E(doc["page"])}">'
-                    f"{legal.document_html(doc)}</div>{version}"))
+                    f"{legal.document_html(doc)}{extra_html}</div>{version}"))
     return eng._frame(ctx, title=doc["title"], description=f'{doc["title"]}: {" ".join(first.split())}',
                       path=doc["path"], main=main, preview=preview,
                       structured=[seo.breadcrumb_schema(eng.seo_site(ctx), crumbs)])
+
+
+CONTACT_STATUS = {
+    "sendt": ("ok", "Tak for din besked. Vi har modtaget den og svarer så hurtigt, vi kan."),
+    "fejl": ("bad", "Beskeden blev ikke sendt. Udfyld navn, en gyldig e-mailadresse og en besked, og prøv igen."),
+    "for-mange": ("bad", "Beskeden blev ikke sendt, fordi der er sendt mange beskeder på kort tid. Prøv igen senere "
+                         "eller skriv en e-mail."),
+}
+
+
+def contact_form(ctx, status: str = "") -> str:
+    """The contact form below the contact page's text. Plain HTML (no script); the hidden "website" field is a
+    trap for automated senders. Messages go to the Control Center inbox only."""
+    note = ""
+    if status in CONTACT_STATUS:
+        tone, text = CONTACT_STATUS[status]
+        note = f'<p class="ed-notice ed-notice--{tone}" role="status">{E(text)}</p>'
+    head = '<section id="kontaktformular" class="ed-contact" data-component="contact_form"><h2>Skriv til os</h2>'
+    if status == "sendt":
+        return head + note + "</section>"
+    return (
+        head + note
+        + '<form class="ed-form" method="post" action="/kontakt">'
+        '<p class="ed-field"><label for="cf-name">Navn</label><input id="cf-name" name="name" required '
+        'maxlength="120" autocomplete="name"></p>'
+        '<p class="ed-field"><label for="cf-email">E-mail</label><input id="cf-email" name="email" type="email" '
+        'required maxlength="200" autocomplete="email"></p>'
+        '<p class="ed-field"><label for="cf-subject">Emne <span class="ed-caption">(valgfrit)</span></label>'
+        '<input id="cf-subject" name="subject" maxlength="200"></p>'
+        '<p class="ed-field"><label for="cf-message">Besked</label><textarea id="cf-message" name="message" rows="7" '
+        'required maxlength="5000"></textarea></p>'
+        '<p class="ed-hp" aria-hidden="true"><label for="cf-website">Lad dette felt være tomt</label>'
+        '<input id="cf-website" name="website" tabindex="-1" autocomplete="off"></p>'
+        '<p class="ed-caption">Vi bruger dine oplysninger til at svare dig. Læs mere i '
+        '<a href="/privatlivspolitik">privatlivspolitikken</a>.</p>'
+        '<p><button class="ed-button" type="submit">Send besked</button></p></form></section>')
 
 
 def not_found_main() -> str:

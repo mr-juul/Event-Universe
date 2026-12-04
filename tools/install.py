@@ -118,12 +118,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         style = cli("site", "style", "--apply")
         cli("agents", "schedule", "--minutes", "30")
+        cli("schedule", "ensure-defaults")
+        cli("pipeline", "schedules")
     except RuntimeError as exc:
-        print(f"  ADVARSEL: husstil/agenter ikke sat op ({exc}); Site Design-agenten proever igen senere")
+        print(f"  ADVARSEL: husstil/agenter/koersler ikke sat op ({exc}); proev igen med INSTALLER.cmd")
     else:
         print(f"  OK: husstil (EventCPH-design) paa {style['sites']} site(s)"
               + (f", {len(style['changes'])} rettelse(r)" if style["changes"] else "")
-              + "; agenterne koerer hver halve time, mens systemet er startet")
+              + "; agenter, hentning af events og redaktionelle planer koerer automatisk, mens systemet er startet")
 
     print()
     print("[2/3] Administrator til Control Center ...")
@@ -162,6 +164,7 @@ def main(argv: list[str] | None = None) -> int:
     print("   Start: dobbeltklik paa 'Event Universe' paa skrivebordet (eller START.cmd).")
     print("   Control Center: http://127.0.0.1:8765/")
     print("   Websites:       http://<domaene>.localhost:8800/")
+    print("   EventCPH live:  Control Center -> 'Gaa live' (5 trin)")
     print("  ==================================================")
     if interactive and not args.no_start and os.name == "nt" and yes("Start Event Universe nu?"):
         subprocess.Popen(["cmd", "/c", "start", "", str(ROOT / "START.cmd")], cwd=ROOT)

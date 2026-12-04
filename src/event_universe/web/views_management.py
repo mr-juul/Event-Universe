@@ -130,13 +130,14 @@ def _statuses(req: Request) -> dict[str, list[dict]]:
     out = {}
     for site in _sites(req):
         seo_eff = store.effective(site.site_id, "seo")["data"]
-        reasons = [r for r, on in (("Shadow Mode is on", settings.shadow_mode),
+        live = store.effective(site.site_id, "settings")["data"].get("public_status") == "live"
+        reasons = [r for r, on in (("Shadow Mode is on and the site is not live", settings.shadow_mode and not live),
                                    ("staging installation", settings.environment == "staging"),
                                    ("site inactive (preview only)", not site.active),
                                    ("set to noindex in SEO", not seo_config.indexable(seo_eff))) if on]
         out[site.site_id] = st.site_status(
             store, site, today=today, render=lambda path, s=site: _render(req, s, path)[:2], seo_check=seo_report,
-            indexable=not reasons, noindex_reason=", ".join(reasons))
+            indexable=not reasons, noindex_reason=", ".join(reasons), live=live and settings.environment != "staging")
     return out
 
 
@@ -430,11 +431,18 @@ def advertising_page(req: Request) -> Response:
                     f'<code>{h(pl["id"])}</code>'])
     placements = ui.table(["Site", "Page type", "Position", "Format (mobile / 900 / 1200 px)", "Partner", "Priority",
                            "Devices", "Label", "Id"], placement_rows, empty_text="No active placements")
-    gates = ui.table(["Site", "Ad loading", "What is missing"], (
-        [h(s.name or s.domain), ui.badge("locked"), "<br>".join(
-            f'<span class="small">{h(r)}</span>' for r in advertising.runtime(
-                eff[s.site_id]["data"], store.effective(s.site_id, "legal")["data"].get("consent") or {})["reasons"])]
-        for s in sites))
+    def _gate(s) -> dict:
+        live = store.effective(s.site_id, "settings")["data"].get("public_status") == "live"
+        return advertising.runtime(eff[s.site_id]["data"],
+                                   store.effective(s.site_id, "legal")["data"].get("consent") or {}, live=live)
+    gate_rows = []
+    for s in sites:
+        g = _gate(s)
+        gate_rows.append([h(s.name or s.domain), ui.badge("loading" if g["allowed"] else "off",
+                                                          "ok" if g["allowed"] else ""),
+                          "<br>".join(f'<span class="small">{h(r)}</span>' for r in g["reasons"]) or
+                          '<span class="small">Ads load on the live site</span>'])
+    gates = ui.table(["Site", "Ad loading", "What is missing"], gate_rows)
     editor = ""
     if can(req, "admin"):
         own, _ = _base(store, scope, "ads")

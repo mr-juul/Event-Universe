@@ -229,9 +229,35 @@ def articles(conn: sqlite3.Connection, site: dict, today: date, *, preview: bool
 
 def article(conn: sqlite3.Connection, site: dict, content_id: str, today: date, *, preview: bool = False) -> dict | None:
     row = conn.execute(_ARTICLES + " AND i.content_id = ?", (content_id,)).fetchone()
-    if row is None or not _eligible(conn, content_id, site, today, preview):
+    if row is None:
         return None
-    return _article(conn, row, today, site["site_id"])
+    if _eligible(conn, content_id, site, today, preview):
+        return _article(conn, row, today, site["site_id"])
+    if _archived(conn, content_id, site, today):
+        return {**_article(conn, row, today, site["site_id"]), "archived": True}
+    return None
+
+
+def _archived(conn: sqlite3.Connection, content_id: str, site: dict, today: date) -> bool:
+    """An article the site's owner published on the website this site replaced stays reachable at its address
+    after its events are over (an archive page, never listed): approved, imported for this site, and blocked only
+    because its events are past or no longer linked."""
+    if not conn.execute("SELECT 1 FROM import_links WHERE site_id = ? AND target_type = 'article' AND target_id = ?",
+                        (site["site_id"], content_id)).fetchone():
+        return False
+    checks = {c["check"]: c["ok"] for c in eligibility.evaluate(conn, content_id, site, today)["checks"]}
+    return all(checks.get(k) for k in ("central_approval", "site_active", "site_exception", "mandatory_restrictions"))
+
+
+def archived_articles(conn: sqlite3.Connection, site: dict, today: date) -> list[dict]:
+    """The archive pages of a site (for the sitemap): imported articles that are no longer current."""
+    out = []
+    for (content_id,) in conn.execute("SELECT target_id FROM import_links WHERE site_id = ? AND target_type = "
+                                      "'article' ORDER BY updated_at", (site["site_id"],)):
+        art = article(conn, site, content_id, today)
+        if art and art.get("archived"):
+            out.append(art)
+    return out
 
 
 def article_sources(conn: sqlite3.Connection, refs: list[str]) -> list[dict]:

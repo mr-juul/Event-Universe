@@ -25,9 +25,12 @@ def render(req: Request, title: str, body: str, crumbs: tuple = ()) -> Response:
     services = cc(req)
     counts = {"reviews": len(services.review_queue()),
               "exceptions": services.scalar("SELECT COUNT(*) FROM site_exceptions WHERE status IN ('requested', "
-                                            "'awaiting_review', 'under_review', 'escalated')")}
+                                            "'awaiting_review', 'under_review', 'escalated')"),
+              "inbox": services.scalar("SELECT COUNT(*) FROM contact_messages WHERE status = 'new'")}
+    live = services.scalar("SELECT COUNT(*) FROM config_revisions WHERE kind = 'settings' AND status = 'active' AND "
+                           "scope LIKE 'site:%' AND json_extract(data_json, '$.public_status') = 'live'")
     return Response(ui.layout(req, title, body, crumbs=crumbs, counts=counts,
-                              shadow_mode=services.settings.shadow_mode))
+                              shadow_mode=services.settings.shadow_mode, live_sites=live or 0))
 
 
 def filters(req: Request, *names: str) -> dict[str, str]:

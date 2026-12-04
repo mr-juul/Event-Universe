@@ -43,6 +43,9 @@ FEATURES: dict[str, tuple[str, bool, str | None]] = {
     "favorites": ("Favourites", False, "visitor accounts or stored personal data"),
     "recommendations": ("Personal recommendations", False, "visitor profiling (personal data)"),
     "newsletter": ("Newsletters", False, "an e-mail service and subscriber data"),
+    # Visitors' messages are stored locally and deleted on the schedule in the privacy policy; switched on in the
+    # go-live guide together with the privacy policy section that describes it.
+    "contact_form": ("Contact form", False, None),
 }
 
 _EMAIL = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,120}\.[a-z]{2,}$", re.I)
@@ -55,6 +58,9 @@ SETTINGS: dict[str, tuple[str, Any, str, Any]] = {
     "weekend_guide_min_events": ("Minimum events for a weekend guide", 5, "int", (0, 100)),
     "tagline": ("Tagline", "", "text", 120),
     "contact_email": ("Contact e-mail", "", "email", 120),
+    # "live": the owner has put this site on the internet (indexing allowed, ads may load) even while Shadow Mode
+    # keeps the agents' external actions switched off.
+    "public_status": ("Public status", "preview", "enum", ("preview", "live")),
     "local_hints": ("Local hints for agents", "", "text", 1000),
     # Production quotas (Phase 8.4); 0 = no limit. quota_site_* apply per site, the others to the whole platform
     # and are read from the global scope only.

@@ -138,18 +138,40 @@ class CloudflareClient:
         raise HostingError(f"{domain} findes ikke som aktivt domæne i Cloudflare-kontoen. Tilføj domænet i "
                            "Cloudflare først (og ret nameservers hos registrar), og prøv igen.")
 
-    def ensure_cname(self, zone_id: str, name: str) -> str:
+    def ensure_cname(self, zone_id: str, name: str, *, replace: bool = False, backup_dir: Path | None = None) -> str:
+        """Point ``name`` at the tunnel. Address records (A/AAAA) of an old host block that; with ``replace`` they
+        are saved to a backup file and deleted (moving a live domain), otherwise nothing is changed and the reason
+        is reported."""
         target = self.config.tunnel_target
-        found = self.call("GET", f"/zones/{zone_id}/dns_records?" + urlencode({"type": "CNAME", "name": name})) or []
+        addresses = [r for r in (self.call("GET", f"/zones/{zone_id}/dns_records?" + urlencode({"name": name}))
+                                 or []) if r.get("type") in ("A", "AAAA")]
+        moved = ""
+        if addresses:
+            if not replace:
+                where = ", ".join(r.get("content", "") for r in addresses)
+                raise HostingError(f"{name} peger i dag på en anden server ({where}). Flyt domænet med ‘Gå live’-"
+                                   "guiden, når sitet er klar.")
+            if backup_dir is not None:
+                _backup_records(backup_dir, name, addresses)
+            for record in addresses:
+                self.call("DELETE", f"/zones/{zone_id}/dns_records/{record['id']}")
+            moved = f" (flyttet fra {', '.join(r.get('content', '') for r in addresses)})"
+        found = [r for r in (self.call("GET", f"/zones/{zone_id}/dns_records?" + urlencode(
+            {"type": "CNAME", "name": name})) or []) if r.get("type", "CNAME") == "CNAME"]
         body = {"type": "CNAME", "name": name, "content": target, "proxied": True, "ttl": 1}
         if not found:
             self.call("POST", f"/zones/{zone_id}/dns_records", body)
-            return "oprettet"
+            return "oprettet" + moved
         record = found[0]
         if record.get("content") == target and record.get("proxied") is True:
-            return "uændret"
+            return "uændret" + moved
+        if not replace and record.get("content") and not str(record.get("content")).endswith(".cfargotunnel.com"):
+            raise HostingError(f"{name} peger i dag på {record.get('content')}. Flyt domænet med ‘Gå live’-guiden, "
+                               "når sitet er klar.")
+        if replace and backup_dir is not None:
+            _backup_records(backup_dir, name, [record])
         self.call("PUT", f"/zones/{zone_id}/dns_records/{record['id']}", body)
-        return "rettet"
+        return "rettet" + moved
 
     def ensure_ingress(self, hostnames: list[str], backup_dir: Path | None = None) -> str:
         """Adds one rule per hostname before the catch-all. Existing rules (for example the Control Center) are kept
@@ -184,14 +206,26 @@ def _backup(backup_dir: Path, config: dict) -> None:
     (backup_dir / f"cloudflare-tunnel-config-{stamp}.json").write_text(json.dumps(config, indent=2), encoding="utf-8")
 
 
+def _backup_records(backup_dir: Path, name: str, records: list[dict]) -> None:
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    path, n = backup_dir / f"cloudflare-dns-{name}-{stamp}.json", 1
+    while path.exists():
+        n += 1
+        path = backup_dir / f"cloudflare-dns-{name}-{stamp}-{n}.json"
+    path.write_text(json.dumps(records, indent=2), encoding="utf-8")
+
+
 def publish_domain(domain: str, config: CloudflareConfig, *, backup_dir: Path | None = None,
-                   transport: Transport | None = None) -> list[str]:
-    """Makes the apex domain and its www name reach the public website server. Returns Danish status lines."""
+                   transport: Transport | None = None, replace: bool = False) -> list[str]:
+    """Makes the apex domain and its www name reach the public website server. Returns Danish status lines.
+    ``replace`` moves a domain that points at another host today (its old records are backed up first)."""
     client = CloudflareClient(config, transport)
     names = [domain, f"www.{domain}"]
     zone = client.zone_id(domain)
     lines = [f"Tunnel-regel: {client.ensure_ingress(names, backup_dir)}"]
-    lines += [f"DNS {name}: {client.ensure_cname(zone, name)}" for name in names]
+    lines += [f"DNS {name}: {client.ensure_cname(zone, name, replace=replace, backup_dir=backup_dir)}"
+              for name in names]
     return lines
 
 

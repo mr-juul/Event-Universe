@@ -26,8 +26,9 @@ from ..site_config import ConfigStore
 from ..site_engine import SiteContext, context_for_site
 from ..site_management import advertising, legal, public_files, seo as seo_config
 from ..sites import SiteRegistry
+from ..importers import eventcph as eventcph_import
 from ..media import public as media_public, store as media_store
-from . import cache as cache_mod, components as c, data, editorial_pages, pages, seo, styleguide
+from . import ads as ads_mod, cache as cache_mod, components as c, data, editorial_pages, pages, seo, styleguide
 
 _MEDIA_PATH = re.compile(r"^/media/([0-9a-f-]{36})/(thumb|card|hero|original)\.(webp|jpg|png)$")
 
@@ -40,6 +41,8 @@ STATIC = Path(__file__).with_name("static")
 PREVIEW_COOKIE = "eu_preview"
 CSP = ("default-src 'none'; style-src 'self'; img-src 'self' https: data:; font-src 'self'; form-action 'self'; "
        "frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
+CONTACT_PATH = "/kontakt"
+MAX_FORM_BYTES = 20000
 _HOST = re.compile(r"^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$")
 _SEGMENT = re.compile(r"^[A-Za-z0-9-]{1,120}$")
 DEV_SUFFIX = ".localhost"
@@ -54,6 +57,8 @@ class Page:
     cacheable: bool = True
     max_age: int = 60
     cache_control: str | None = None
+    csp: str | None = None          # a page of a live ad site gets the policy that lets the ad partner load
+    robots_open: bool = False       # a page of a site the owner has put live may be indexed despite Shadow Mode
 
 
 class NotFound(Exception):
@@ -100,7 +105,7 @@ class PublicEngine:
         path = environ.get("PATH_INFO", "/") or "/"
         query = environ.get("QUERY_STRING", "")[:2000]
         accept_gzip = "gzip" in environ.get("HTTP_ACCEPT_ENCODING", "")
-        if method not in ("GET", "HEAD"):
+        if method not in ("GET", "HEAD") and not (method == "POST" and path == CONTACT_PATH):
             return self._send(start_response, self._error(405, "Metoden er ikke tilladt."), method, accept_gzip,
                               environ, extra=[("Allow", "GET, HEAD")])
         if len(path) > 1000 or "\\" in path or "\x00" in path or "/.." in path or "//" in path:
@@ -142,6 +147,11 @@ class PublicEngine:
         if not row["active"] and not preview:
             return self._error(404, "Siden findes ikke på denne adresse.")
         site = SiteRegistry(conn).get(row["site_id"])
+        if environ.get("REQUEST_METHOD", "GET").upper() == "POST":
+            return self._contact_post(conn, site, environ, preview)
+        moved = self._old_address(conn, site, path, now)
+        if moved:
+            return Page(301, "", headers=[("Location", moved)], max_age=3600)
         return self.render(conn, site, path, params, preview=preview)
 
     # -- rendering entry point (also used in-process by the Control Center's Website Preview) ----------------------
@@ -166,8 +176,11 @@ class PublicEngine:
         if preview:
             page.cacheable = False
             page.headers.append(("X-Robots-Tag", "noindex, nofollow"))
-        elif self._indexable(preview) and not self._site_indexable(ctx, preview):
+        elif self._indexable(preview, ctx) and not self._site_indexable(ctx, preview):
             page.headers.append(("X-Robots-Tag", "noindex, nofollow"))  # staging or a site set to noindex
+        page.robots_open = self._indexable(preview, ctx)
+        if page.content_type.startswith("text/html") and self.ads(ctx, preview) and ads_mod.loads_on(path):
+            page.csp = ads_mod.AD_CSP
         if key is not None and page.cacheable and page.status == 200:
             self.cache.put(key, page)
         return page
@@ -187,9 +200,11 @@ class PublicEngine:
                         max_age=3600)
         if path in ("/ads.txt", "/.well-known/security.txt") or path.endswith((".html", ".txt")) or \
                 path in self._INFO_PATHS:
-            page = self._managed_file_or_page(ctx, path, today, preview)
+            page = self._managed_file_or_page(ctx, path, today, preview, params)
             if page is not None:
                 return page
+        if path == "/assets/ads.js":
+            return Page(body=ads_mod.ADS_JS, content_type="text/javascript; charset=utf-8", max_age=31536000)
         if path == "/assets/site.css":
             return Page(body=(STATIC / "site.css").read_text(encoding="utf-8"), content_type="text/css; charset=utf-8",
                         max_age=31536000)
@@ -247,7 +262,8 @@ class PublicEngine:
 
     _INFO_PATHS = frozenset(path for path, _, _ in legal.PAGES.values())
 
-    def _managed_file_or_page(self, ctx: SiteContext, path: str, today: date, preview: bool) -> Page | None:
+    def _managed_file_or_page(self, ctx: SiteContext, path: str, today: date, preview: bool,
+                              params: dict | None = None) -> Page | None:
         """ads.txt, security.txt, verification files and legal/information pages from Site Management. Missing or
         malformed configuration means "not served" (404), never an error page."""
         try:
@@ -262,22 +278,42 @@ class PublicEngine:
             if verification:
                 return Page(body=verification[0], content_type=verification[1], max_age=3600)
             info = self._info_document(ctx, path)
-            module = editorial_pages if self.editorial(ctx) else pages
-            return module.info_page(self, ctx, info, preview) if info else None
+            if not info:
+                return None
+            if not self.editorial(ctx):
+                return pages.info_page(self, ctx, info, preview)
+            extra = ""
+            if info["page"] == "contact" and ctx.features.get("contact_form"):
+                extra = editorial_pages.contact_form(ctx, (params or {}).get("status", ""))
+            elif info["page"] in ("privacy", "cookies") and self.ads(ctx, preview):
+                extra = ads_mod.PRIVACY_BUTTON
+            return editorial_pages.info_page(self, ctx, info, preview, extra_html=extra)
         except Exception:  # malformed configuration switches the feature off for this request
             LOGGER.exception("site management configuration error on %s %s", ctx.site.domain, path[:200])
             return None
 
-    def _indexable(self, preview: bool) -> bool:
-        return not self.settings.shadow_mode and not preview
+    def live(self, ctx: SiteContext) -> bool:
+        """The owner has put this site on the internet (Local settings → public status), never on staging."""
+        return ctx.settings.get("public_status") == "live" and self.settings.environment != "staging"
+
+    def ads(self, ctx: SiteContext, preview: bool) -> dict | None:
+        """The ad setup when ads may load on this site's pages (live, approved, consent documented), else None."""
+        if preview:
+            return None
+        return ads_mod.state(ctx, live=self.live(ctx))
+
+    def _indexable(self, preview: bool, ctx: SiteContext | None = None) -> bool:
+        if preview:
+            return False
+        return not self.settings.shadow_mode or (ctx is not None and self.live(ctx))
 
     def _site_indexable(self, ctx: SiteContext, preview: bool) -> bool:
         """Shadow Mode and preview as before; staging installations and sites set to noindex are never indexed."""
-        return (self._indexable(preview) and self.settings.environment != "staging"
+        return (self._indexable(preview, ctx) and self.settings.environment != "staging"
                 and seo_config.indexable(ctx.seo))
 
     def _noindex_reason(self, ctx: SiteContext, preview: bool) -> str:
-        if self.settings.shadow_mode:
+        if self.settings.shadow_mode and not self.live(ctx):
             return "Shadow Mode: nothing is published yet, so nothing may be indexed."
         if preview:
             return "Preview: this site is not public."
@@ -357,7 +393,7 @@ class PublicEngine:
         if path == "/" and ctx.seo.get("default_description"):
             description = ctx.seo["default_description"]
         image = image or ctx.social_image
-        open_ = self._indexable(preview) and self.settings.environment != "staging"
+        open_ = self._indexable(preview, ctx) and self.settings.environment != "staging"
         structured = list(structured or [])
         if path == "/" and (ctx.seo.get("structured_data") or {}).get("organization"):
             logo = brand.get("logo_url") or ""
@@ -376,6 +412,9 @@ class PublicEngine:
                         stylesheets=sheets,
                         icon=f"/assets/logo.svg?v={theme_v}", theme_color=brand["colors"]["primary"],
                         structured=structured)
+        ad_state = self.ads(ctx, preview)
+        if ad_state and ads_mod.loads_on(path):
+            head += ads_mod.head_html(ad_state, self.asset_version)
         nav = self._nav(ctx)
         if editorial:
             banner = ('<div class="ed-preview-bar" role="status">Forhåndsvisning – siden er ikke offentlig</div>'
@@ -504,6 +543,8 @@ class PublicEngine:
             entries.append(("/articles", None))
             entries += [(a["url"], a["modified_at"]) for a in data.articles(conn, _site_dict(ctx.site), today,
                                                                            preview=preview)]
+            entries += [(a["url"], a["modified_at"]) for a in data.archived_articles(conn, _site_dict(ctx.site),
+                                                                                    today)]
         if (ctx.seo.get("sitemap") or {}).get("info_pages", True):
             try:
                 entries += [(doc["path"], None) for doc in legal.available(ctx.legal, site=ctx.site,
@@ -527,6 +568,50 @@ class PublicEngine:
                 "</main></body></html>")
         return Page(body=body, cacheable=False)
 
+    # -- the contact form and addresses of an imported website -----------------------------------------------------
+    def _contact_post(self, conn, site, environ: dict, preview: bool) -> Page:
+        """A visitor's message from the contact form: stored locally, then back to the contact page (post/redirect/
+        get). Only for sites with the form switched on and a complete contact page."""
+        from .. import contact
+        ctx = context_for_site(conn, site)
+        if not (self.editorial(ctx) and ctx.features.get("contact_form") and self._info_document(ctx, CONTACT_PATH)):
+            return self._error(405, "Metoden er ikke tilladt.")
+        origin = environ.get("HTTP_ORIGIN", "")
+        if origin and origin != "null":
+            host = origin.split("://", 1)[-1].split("/", 1)[0].lower()
+            if host != environ.get("HTTP_HOST", "").lower():
+                return self._error(400, "Ugyldig afsender.")
+        try:
+            length = int(environ.get("CONTENT_LENGTH") or 0)
+        except ValueError:
+            length = 0
+        if not 0 < length <= MAX_FORM_BYTES or not environ.get("CONTENT_TYPE", "").startswith(
+                "application/x-www-form-urlencoded"):
+            return Page(303, "", headers=[("Location", f"{CONTACT_PATH}?status=fejl#kontaktformular")],
+                        cacheable=False)
+        raw = environ["wsgi.input"].read(length).decode("utf-8", "replace")
+        form = {k: v[0] for k, v in parse_qs(raw, keep_blank_values=True).items() if v}
+        address = (environ.get("HTTP_CF_CONNECTING_IP") or environ.get("REMOTE_ADDR") or "")[:64]
+        try:
+            contact.receive(conn, site.site_id, form, address=address, now=self.clock())
+            status = "sendt"
+        except contact.ContactError as exc:
+            status = "for-mange" if "flere" in str(exc) else "fejl"
+        return Page(303, "", headers=[("Location", f"{CONTACT_PATH}?status={status}#kontaktformular")],
+                    cacheable=False)
+
+    def _old_address(self, conn, site, path: str, now: datetime) -> str | None:
+        """A permanent redirect for an address of the website this site replaced (imported pages)."""
+        if not (path.endswith(".html") and (path in eventcph_import.STATIC_REDIRECTS or path.startswith("/artikler/"))):
+            return None
+        if conn.execute("SELECT 1 FROM import_links WHERE site_id = ? LIMIT 1", (site.site_id,)).fetchone() is None:
+            return None
+        target = eventcph_import.old_path_target(conn, site.site_id, path)
+        if target and target.startswith("/articles/"):
+            art = data.article(conn, _site_dict(site), target.rsplit("/", 1)[1], local_date(now))
+            target = art["url"] if art else "/articles"
+        return target
+
     # -- responses -------------------------------------------------------------------------------------------------
     def _error(self, status: int, message: str) -> Page:
         body = ('<!doctype html><html lang="da"><head><meta charset="utf-8"><meta name="robots" content="noindex">'
@@ -537,14 +622,15 @@ class PublicEngine:
     def _send(self, start_response: Callable, page: Page, method: str, accept_gzip: bool, environ: dict,
               extra: list | None = None):
         body = page.body.encode("utf-8") if isinstance(page.body, str) else page.body
-        headers = [("Content-Type", page.content_type), ("Content-Security-Policy", CSP),
+        headers = [("Content-Type", page.content_type), ("Content-Security-Policy", page.csp or CSP),
                    ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY"),
                    ("Referrer-Policy", "strict-origin-when-cross-origin"),
                    ("Permissions-Policy", "camera=(), microphone=(), geolocation=(), interest-cohort=()"),
-                   ("Cross-Origin-Opener-Policy", "same-origin"), *page.headers, *(extra or [])]
+                   ("Cross-Origin-Opener-Policy", "same-origin-allow-popups" if page.csp else "same-origin"),
+                   *page.headers, *(extra or [])]
         if self.settings.cookie_secure:
             headers.append(("Strict-Transport-Security", "max-age=31536000"))
-        if not self._indexable(False):
+        if not self._indexable(False) and not page.robots_open:
             headers.append(("X-Robots-Tag", "noindex, nofollow"))
         if page.status == 200 and page.cacheable:
             etag = '"' + hashlib.sha256(body).hexdigest()[:20] + '"'

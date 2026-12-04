@@ -1634,13 +1634,14 @@ class ControlCenter:
             return "Scheduled task started; refresh in a minute"
         raise ServiceError("unknown action")
 
-    def publish_site(self, domain: str) -> str:
-        """Cloudflare DNS and Tunnel for a site. Failures are reported in the message: the site stays as saved."""
+    def publish_site(self, domain: str, *, replace: bool = False) -> str:
+        """Cloudflare DNS and Tunnel for a site. Failures are reported in the message: the site stays as saved.
+        ``replace`` moves a domain that points at another host today (go-live; old records are backed up)."""
         config = hosting.CloudflareConfig.from_env(self.env, self.settings.backup_dir)
         if config is None:
             return "domæne ikke sat op i Cloudflare (Ikke tilsluttet)"
         try:
-            lines = hosting.publish_domain(domain, config, backup_dir=self.settings.backups)
+            lines = hosting.publish_domain(domain, config, backup_dir=self.settings.backups, replace=replace)
         except hosting.HostingError as exc:
             return f"Cloudflare-fejl: {exc}"
         return "Cloudflare: " + "; ".join(lines)

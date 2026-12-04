@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from . import ui, views_agents as agents, views_editorial as editorial, views_intel as intel, views_ops as ops
 from . import views_tickets as tickets, views_venues as venues, views_governance as governance
 from . import views_platform as platform, views_website as website, views_media as media_studio
-from . import views_management as management, views_lite as lite
+from . import views_management as management, views_lite as lite, views_golive as golive
 from . import views_studio as studio, views_operations as operations_view
 from .auth import Auth, AuthError, csrf_ok, has_role
 from .http import HTTPError, Request, Response, Router, is_loopback, parse_request, serve_static, to_wsgi
@@ -173,6 +173,10 @@ def build_router() -> Router:
     r.add("GET", "/management/identity", management.identity_page)
     r.add("POST", "/management/identity/draft", management.identity_draft, role="admin")
     r.add("GET", "/management/changes", management.changes_page)
+    r.add("GET", "/golive", golive.golive)
+    r.add("POST", "/golive/{action}", golive.golive_post, role="admin")
+    r.add("GET", "/inbox", golive.inbox, role="editor")
+    r.add("POST", "/inbox/{message_id}/{action}", golive.inbox_post, role="editor")
     r.add("GET", "/settings", ops.settings)
     r.add("GET", "/settings/agents", ops.settings_agents)
     r.add("GET", "/settings/system", ops.settings_system)

@@ -102,6 +102,13 @@ def _parser() -> argparse.ArgumentParser:
     register.add_argument("file", type=Path)
     register.add_argument("--report", type=Path, help="write the markdown import report here")
 
+    site_import = commands.add_parser(
+        "import-eventcph", help="import events, articles, legal texts and ad setup from the live eventcph.dk website")
+    site_import.add_argument("--domain", default="eventcph.dk", help="the Event Universe site that receives it")
+    site_import.add_argument("--from", dest="base_url", default="https://eventcph.dk",
+                             help="address of the old website (default https://eventcph.dk)")
+    site_import.add_argument("--no-images", action="store_true", help="do not download article images")
+
     ingest = commands.add_parser("ingest", help="run one source now (fetches public pages)")
     ingest.add_argument("source", choices=sorted(available_sources()))
 
@@ -371,6 +378,10 @@ def _run(args: argparse.Namespace, conn: sqlite3.Connection, settings: Settings,
             args.report.parent.mkdir(parents=True, exist_ok=True)
             args.report.write_text(import_report(conn, summary.batch_id), encoding="utf-8")
         return asdict(summary)
+    if args.command == "import-eventcph":
+        from .importers import eventcph
+        return eventcph.run_for_domain(conn, settings, args.domain, base_url=args.base_url,
+                                       images=not args.no_images).as_dict()
     if args.command == "ingest":
         source = available_sources()[args.source]()
         summary = IngestionEngine(conn).run(source, http_fetchers(conn)(source))
@@ -422,6 +433,7 @@ def _operate(args: argparse.Namespace, conn: sqlite3.Connection, settings: Setti
                 result = operations.run_operation(conn, scheduler, worker, settings=settings, outbox=outbox)
                 _scheduled_quality_scan(conn)
                 _scheduled_media_sweep(conn)
+                _scheduled_contact_purge(conn)
                 return result
             while True:
                 operations.run_operation(conn, scheduler, worker, command="run --loop", settings=settings,
@@ -452,6 +464,16 @@ def _scheduled_media_sweep(conn: sqlite3.Connection) -> None:
         MediaRegistry(conn).sweep_expired(actor="scheduler")
     except Exception:  # noqa: BLE001
         logging.getLogger("event_universe.media").exception("media expiry sweep failed")
+
+
+def _scheduled_contact_purge(conn: sqlite3.Connection) -> None:
+    """Delete handled contact-form messages after the retention period of the privacy policy."""
+    import logging
+    try:
+        from . import contact
+        contact.purge(conn)
+    except Exception:  # noqa: BLE001
+        logging.getLogger("event_universe.contact").exception("contact message retention failed")
 
 
 def _editorial(args: argparse.Namespace, conn: sqlite3.Connection, settings: Settings) -> Any:

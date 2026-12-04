@@ -6,9 +6,9 @@ set globally), ``assignments`` (which partners a site uses, with site-specific p
 ``placements`` (format, page type, position, priority, devices and the "Annonce" label). Formats are the ones of the
 editorial ad slot (``public.editorial.AD_FORMATS``).
 
-Nothing here loads an ad. ``runtime`` is locked in code for this phase: no ad or affiliate script, iframe or pixel is
-rendered on any public page, whatever the configuration says. Before that can change, a certified consent solution,
-an approved Content Security Policy for the partners' origins and an owner decision are needed."""
+Nothing here loads an ad. ``runtime`` decides whether the public pages may load one (public/ads.py renders it):
+only on a live site, from an approved partner with an integration (Google AdSense), with a documented consent
+solution."""
 from __future__ import annotations
 
 import re
@@ -55,9 +55,6 @@ POSITIONS: dict[tuple[str, str], tuple[str, ...]] = {
 LABEL = "Annonce"
 
 DEFAULTS: dict[str, Any] = {"partners": {}, "assignments": {}, "placements": {}}
-
-# Locked in code for M1. The reasons are shown in the Control Center; no configuration can open it.
-RUNTIME_LOCKED = True
 
 
 def formats() -> dict[str, tuple]:
@@ -256,18 +253,25 @@ def plan(ads: Mapping, page_type: str) -> list[dict]:
     return sorted(rows, key=lambda r: (r.get("priority", 100), r["id"]))
 
 
-def runtime(ads: Mapping, consent: Mapping) -> dict:
-    """Whether ads may load on a public page. Always closed in this phase; the reasons show what is still missing."""
+def runtime(ads: Mapping, consent: Mapping, *, live: bool = False) -> dict:
+    """Whether ads may load on a public page, and if not, what is still missing. Ads load only on a site the owner
+    has put live, from an approved partner enabled for the site, with a documented consent solution (for AdSense in
+    the EEA a Google-certified CMP with TCF v2.2). Only Google AdSense is integrated."""
     reasons = []
-    if RUNTIME_LOCKED:
-        reasons.append("Ad and affiliate scripts are locked in this phase (Site Management M1); no script, iframe or "
-                       "pixel is rendered")
+    if not live:
+        reasons.append("the site is not live yet (ads load only on a live site)")
     if not (consent.get("solution") and consent.get("documentation")):
         reasons.append("no documented consent solution (CMP)")
     elif any(p["name"] == "Google AdSense" for p in active_partners(ads)) and not (
             consent.get("tcf_v2_2") and consent.get("google_certified")):
         reasons.append("Google AdSense in the EEA needs a Google-certified CMP with TCF v2.2")
-    reasons.append("the public Content Security Policy allows no third-party scripts or frames")
-    if not active_partners(ads):
+    partners = active_partners(ads)
+    if not partners:
         reasons.append("no approved partner enabled for the site")
-    return {"allowed": False, "reasons": reasons}
+    elif not any(p["id"] == "adsense" for p in partners):
+        reasons.append("only Google AdSense can be loaded; the enabled partners have no integration")
+    else:
+        assignment = ads.get("assignments", {}).get("adsense", {})
+        if not (assignment.get("publisher_id") or ads.get("partners", {}).get("adsense", {}).get("publisher_id")):
+            reasons.append("Google AdSense has no publisher id for the site")
+    return {"allowed": not reasons, "reasons": reasons}

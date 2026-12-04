@@ -266,15 +266,25 @@ def available(legal: Mapping, *, site, settings: Mapping, ads: Mapping) -> list[
             if d["enabled"] and not d["problems"]]
 
 
+_URL = re.compile(r"https?://[^\s<>\"()]*[^\s<>\"().,;:!?']")
+
+
+def _autolink(escaped: str) -> str:
+    """Addresses written in a text ("aftale (https://...)") become links; the text is already escaped."""
+    return _URL.sub(lambda m: f'<a href="{m.group(0)}" rel="noopener noreferrer">{m.group(0)}</a>', escaped)
+
+
 def body_html(text_: str) -> str:
-    """Plain text to HTML: blank lines separate paragraphs, lines starting with "- " form a list. Escaped."""
+    """Plain text to HTML: blank lines separate paragraphs, lines starting with "- " form a list. Escaped; written
+    web addresses become links."""
     out = []
     for block in re.split(r"\n\s*\n", (text_ or "").strip()):
         lines = [line.rstrip() for line in block.splitlines() if line.strip()]
         if lines and all(line.lstrip().startswith("- ") for line in lines):
-            out.append("<ul>" + "".join(f"<li>{escape(line.lstrip()[2:])}</li>" for line in lines) + "</ul>")
+            out.append("<ul>" + "".join(f"<li>{_autolink(escape(line.lstrip()[2:]))}</li>" for line in lines)
+                       + "</ul>")
         elif lines:
-            out.append("<p>" + "<br>".join(escape(line) for line in lines) + "</p>")
+            out.append("<p>" + "<br>".join(_autolink(escape(line)) for line in lines) + "</p>")
     return "".join(out)
 
 

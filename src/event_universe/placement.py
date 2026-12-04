@@ -84,8 +84,10 @@ def place_by_town(conn: sqlite3.Connection, *, today: date | None = None, now: d
     linked = unlinked = unknown = 0
     towns_used: dict[str, int] = {}
     rows = conn.execute(
-        "SELECT e.event_id, e.city FROM events e WHERE e.latitude IS NULL AND e.start_date >= ? "
-        f"AND e.event_status NOT IN ({_DIST}) ORDER BY e.start_date LIMIT ?", (today.isoformat(), limit)).fetchall()
+        "SELECT e.event_id, e.city FROM events e WHERE e.latitude IS NULL AND (e.start_date >= ? OR "
+        "substr(COALESCE(e.end_datetime, ''), 1, 10) >= ?) "
+        f"AND e.event_status NOT IN ({_DIST}) ORDER BY e.start_date LIMIT ?",
+        (today.isoformat(), today.isoformat(), limit)).fetchall()
     for e in rows:
         town = geography.find_town(e["city"])
         if town is None:

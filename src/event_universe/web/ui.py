@@ -347,7 +347,9 @@ NAV = [
     ("OPERATIONS", [("Operations", "/operations", "activity", None), ("Scheduler", "/scheduler", "clock", None),
                     ("System health", "/health", "health", None),
                     ("Logs", "/logs", "logs", None), ("Backups", "/backups", "backup", None)]),
-    ("SITE MANAGEMENT", [("Status by site", "/management", "sites", None),
+    ("SITE MANAGEMENT", [("Gå live", "/golive", "publish", None),
+                         ("Indbakke", "/inbox", "draft", "inbox"),
+                         ("Status by site", "/management", "sites", None),
                          ("Legal & Compliance", "/management/legal", "shield", None),
                          ("Advertising & Affiliates", "/management/advertising", "publish", None),
                          ("Public files", "/management/files", "draft", None),
@@ -376,7 +378,7 @@ def _active(path: str, href: str, full: str) -> bool:
 
 
 def layout(req: Request, title: str, body: str, *, crumbs: Sequence[tuple[str, str]] = (), counts: dict | None = None,
-           shadow_mode: bool = True) -> str:
+           shadow_mode: bool = True, live_sites: int = 0) -> str:
     counts = counts or {}
     full = req.path + ("?" + "&".join(f"{k}={v[0]}" for k, v in req.query.items()) if req.query else "")
     nav = []
@@ -396,8 +398,13 @@ def layout(req: Request, title: str, body: str, *, crumbs: Sequence[tuple[str, s
     initials = "".join(part[0] for part in (user.display_name if user else "?").split()[:2]).upper()
     trail = "".join(f'<span class="sep">/</span><a href="{h(href)}">{h(text)}</a>' if href else
                     f'<span class="sep">/</span><strong>{h(text)}</strong>' for text, href in crumbs)
-    shadow = ('<span class="pulse"></span>Shadow mode on · nothing is published' if shadow_mode else
-              '<span class="pulse off"></span>Shadow mode OFF')
+    if shadow_mode and live_sites:
+        shadow = (f'<span class="pulse"></span>Shadow mode on · agents publish nothing externally · {live_sites} '
+                  f'site{"s" if live_sites != 1 else ""} live')
+    elif shadow_mode:
+        shadow = '<span class="pulse"></span>Shadow mode on · nothing is published'
+    else:
+        shadow = '<span class="pulse off"></span>Shadow mode OFF'
     return f"""<!doctype html>
 <html lang="en" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{h(title)} · Event Universe</title><link rel="stylesheet" href="{CSS}"><link rel="icon" href="/static/favicon.svg">

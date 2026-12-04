@@ -323,16 +323,16 @@ def page_head(title: str, *, kicker: str = "", meta_html: str = "", tools_html: 
 
 
 def ad_slot(placement: str, *, format: str = "billboard", provider: str = "", label: str = "Annonce",
-            preview: bool = False) -> str:
+            preview: bool = False, inner_html: str = "") -> str:
     """Reserved, labelled ad space (D2.1 revision 2). The slot reserves its format's size per breakpoint tier
     (AD_FORMATS), so an ad that loads late never moves the page, and always shows its label: advertising must be
-    recognisable as advertising. It loads nothing itself (no script, iframe or image); placement, format and
-    provider are data attributes for the integration of AdSense, Stay22 and Tradedoubler in a later phase.
+    recognisable as advertising. It loads nothing itself; ``inner_html`` is the partner's ad unit (already escaped
+    markup from public/ads.py) when Site Management allows ads on the page.
     ``preview`` (style guide, mockups) shows format, sizes and provider inside the reserved frame."""
     fmt = format if format in AD_FORMATS else "billboard"
     name = re.sub(r"[^a-z0-9]+", "-", (placement or "").lower()).strip("-")[:60] or fmt
     who = provider if provider in AD_PROVIDERS else ""
-    inner = ""
+    inner = inner_html
     if preview:
         sizes = "".join(f'<span class="ed-ad-size ed-ad-size--{tier}">{"100 %" if w is None else w} × {h}</span>'
                         for tier, (w, h) in zip(("mobile", "md", "lg"), AD_FORMATS[fmt]))

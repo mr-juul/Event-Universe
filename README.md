@@ -54,6 +54,26 @@ Luk det sorte vindue for at stoppe systemet. Alt kører kun på din egen maskine
 
 Websites er kun online, mens Event Universe kører, og PC'en er tændt. Control Center gøres aldrig offentligt.
 
+## EventCPH (eller et andet site) live – guiden "Gå live"
+
+Åbn Control Center → **Site management → Gå live** og vælg sitet. Fem trin:
+
+1. **Hent indhold** – henter alle events, nyheder og artikler, billeder med Creative Commons-licens, siderne Om,
+   Kontakt og Privatliv (ord for ord) og AdSense-opsætningen fra det gamle website (`https://eventcph.dk`). Kan
+   køres igen; intet dubleres. Kommandolinje: `python -m event_universe import-eventcph`.
+2. **Firmaoplysninger og kontaktformular** – navn, CVR og e-mail er hentet; **adressen** stod ikke på det gamle
+   site og skal skrives ind (linket slår den op i CVR). Sæt flueben for kontaktformularen.
+3. **Læs og godkend** – alle tekster vises, som de kommer til at se ud. Det eneste nye afsnit er
+   *Kontaktformular* i privatlivspolitikken (markeret "Ny tekst"). Ét klik godkender og aktiverer.
+4. **Status** – alt skal være grønt (privatliv, cookies, om, kontakt, samtykke, annoncer, ads.txt, SEO).
+5. **Gå live** – sitet indekseres, annoncerne starter, de automatiske kørsler sikres, og domænet flyttes til denne
+   PC via Cloudflare (de gamle DNS-poster gemmes i en backup-fil i `var\backups`, mail/MX røres ikke).
+
+Gamle adresser (`/kalender.html`, `/artikler/....html`, `/privatliv.html` osv.) sender automatisk videre til de nye
+sider. Artikler om overståede events bliver liggende som arkivsider på deres adresser. Beskeder fra
+kontaktformularen ligger under **Indbakke** og slettes automatisk 6 måneder efter, de er markeret som besvaret.
+Shadow Mode gælder fortsat agenternes eksterne handlinger; et site, der er sat live, må indekseres og vise annoncer.
+
 ## Design, agenter og geografi
 
 - **Husstil på alle sites:** alle sites bruger EventCPH-designet (redaktionelt design 2.0: mørk topbjælke, stor
