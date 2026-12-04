@@ -620,9 +620,32 @@ def images_decide(env: ToolEnv) -> dict:
 
 
 @tool("posts.plan")
-def posts_plan(env: ToolEnv) -> dict:
+def posts_plan(env: ToolEnv, messages: dict | None = None) -> dict:
     from .. import social
-    return social.plan_posts(env.conn, actor=_actor(env), now=env.now)
+    clean = {str(k): str(v)[:1500] for k, v in (messages or {}).items() if isinstance(v, str)}
+    return social.plan_posts(env.conn, actor=_actor(env), now=env.now, messages=clean)
+
+
+@tool("posts.candidates")
+def posts_candidates(env: ToolEnv) -> list[dict]:
+    from .. import social
+    return [{k: c[k] for k in ("key", "network", "message", "subject_type")} for c in social.candidates(env.conn,
+                                                                                                         now=env.now)]
+
+
+@tool("event.write_text")
+def event_write_text(env: ToolEnv, event_id: str, text: str, model: str = "") -> dict:
+    """The event page's short text (shown instead of the rule-based one). Never changes the event itself."""
+    _event(env.conn, event_id)
+    text = " ".join(str(text).split())[:600]
+    if len(text) < 40:
+        raise ToolError("the text is too short")
+    with transaction(env.conn):
+        env.conn.execute("INSERT INTO event_texts(event_id, text, generation, model, agent_id, created_at) VALUES "
+                         "(?, ?, 'ai', ?, ?, ?) ON CONFLICT(event_id) DO UPDATE SET text = excluded.text, "
+                         "model = excluded.model, created_at = excluded.created_at",
+                         (event_id, text, model[:80] or None, env.agent_id, iso(env.now)))
+    return {"event_id": event_id, "length": len(text)}
 
 
 class ToolBox:

@@ -185,6 +185,139 @@ def featured_post(req: Request) -> Response:
     return act("/featured", run)
 
 
+# -- AI for the agents ----------------------------------------------------------------------------------------------
+
+def ai_settings(req: Request) -> Response:
+    from .. import ai_budget, ai_setup
+    from ..agents.settings import AgentSettings
+    from .views_ops import _settings_tabs
+    s = cc(req)
+    conn = s.conn
+    backup_dir = s.settings.backup_dir
+    saved = ai_setup.load(backup_dir)
+    engine = saved["engine"]
+    admin = can(req, "admin")
+    budget = ai_budget.summary(conn)
+    limits = budget["limits"]
+    settings = AgentSettings(conn)
+    copilot = ai_setup.copilot_installed()
+    model = conn.execute("SELECT model FROM provider_profiles WHERE profile_id = 'openai'").fetchone()[0]
+
+    def form(action: str, inner: str, confirm: str = "") -> str:
+        return ui.post_form(req, "/settings/ai", f'<input type="hidden" name="action" value="{action}">' + inner,
+                            confirm=confirm, cls="")
+
+    status = ui.kv([
+        ("AI-motor", ui.badge(engine, "ok" if engine != "none" else "", text=ai_setup.ENGINES[engine])),
+        ("Brugt i alt", f"${budget['spent_actual']:.4f} af ${limits.get('phase7_total_usd', 0):.2f}"),
+        ("Kald", f"{ui.num(budget['succeeded'])} gennemført, {ui.num(budget['failed'])} fejlet"),
+        ("Gemt i", f"<code>{h(ai_setup.settings_file(backup_dir))}</code>")])
+    if budget["unknown_cost"]:
+        status += ('<div class="notice warn section-gap">Et AI-kald har ukendt pris (forbindelsen røg undervejs). '
+                   'Alle AI-kald er sat på pause, til prisen er afstemt under '
+                   '<a href="/settings/providers/openai">AI providers → OpenAI</a>. Agenterne bruger reglerne '
+                   "imens.</div>")
+    engine_body = ('<p>Vælg, hvad agenterne skal bruge, når de skriver og vurderer. Uden AI kører alt på faste regler '
+                   "og koster ingenting.</p>"
+                   '<ul class="list small"><li><strong>OpenAI</strong>: Opret en nøgle på '
+                   + ui.ext_link("https://platform.openai.com/api-keys", "platform.openai.com/api-keys")
+                   + " (kræver betalingskort). Du betaler pr. kald; budgettet herunder stopper forbruget.</li>"
+                   "<li><strong>GitHub Copilot CLI</strong>: bruger dit Copilot-abonnement. Installér med "
+                   "<code>winget install GitHub.Copilot</code> (eller <code>npm install -g @github/copilot</code>), "
+                   "kør <code>copilot</code> én gang og log ind med <code>/login</code>. "
+                   + ("Status: " + (ui.badge("shim", "warn", text="kun VS Code-genvejen; kør copilot i en terminal "
+                                                                   "én gang for at installere")
+                                    if "copilot-shim" in copilot.lower() else ui.badge("ok", "ok", text="installeret"))
+                      if copilot else
+                      "Status: " + ui.badge("missing", "warn", text="ikke fundet på denne PC")) + "</li></ul>")
+    if admin:
+        engine_body += form("engine", ui.select("engine", "AI-motor", list(ai_setup.ENGINES.items()), engine, blank=None)
+                            + ui.field("api_key", "OpenAI API-nøgle", kind="password",
+                                       placeholder="sk-… (lad stå tom for at beholde den gemte)"
+                                       if saved["openai_api_key"] else "sk-…")
+                            + ui.field("model", "OpenAI-model", model or "", help_text="Lad stå, hvis du er i tvivl.")
+                            + ui.button("Gem", kind="primary", icon_name="refresh"))
+        if engine != "none":
+            engine_body += '<div class="section-gap">' + form("test", ui.button("Test forbindelsen", icon_name="search")
+                                                             + '<span class="small muted"> sender ét lille kald '
+                                                               "(under 1 øre)</span>") + "</div>"
+    choices = ai_setup.agent_choices(conn)
+    names = {a["agent_id"]: a.get("name") or a["agent_id"] for a in s.agents()}
+    rows = []
+    for agent_id, what in ai_setup.AI_AGENTS.items():
+        on = choices.get(agent_id, False)
+        control = form("agent", f'<input type="hidden" name="agent_id" value="{h(agent_id)}"><input type="hidden" '
+                       f'name="use_ai" value="{0 if on else 1}">' + ui.button("Slå fra" if on else "Brug AI",
+                                                                              small=True,
+                                                                              kind="" if on else "primary")) \
+            if admin else ""
+        rows.append([ui.link(f"/agents/{agent_id}", names.get(agent_id, agent_id)), h(what),
+                     ui.badge("ai" if on else "rules", "ok" if on and engine != "none" else "",
+                              text="AI" if on else "Regler"), control])
+    agents_card = ui.card("Hvilke agenter bruger AI", ui.table(["Agent", "Hvad AI gør", "Nu", ""], rows),
+                          flush=True, sub="De øvrige agenter (hentning, placering, dubletter, rettigheder, kilder) er "
+                                          "regelbaserede med vilje: de bliver hverken bedre eller billigere af en "
+                                          "sprogmodel. Fejler AI, bruger agenten reglerne i stedet.")
+    budget_body = ui.kv([("Maks. pr. dag", f'{settings.get("max_ai_calls_per_day")} kald / '
+                                           f'${settings.get("max_estimated_cost_per_day"):.2f}'),
+                         ("Samlet loft", f'${limits.get("phase7_total_usd", 0):.2f}'),
+                         ("Maks. pr. kald", f'${limits.get("per_request_usd", 0):.2f}')])
+    if admin:
+        budget_body += form("budget", ui.field("total", "Samlet loft (USD)", limits.get("phase7_total_usd", 0),
+                                               kind="number", attrs='step="0.5" min="0" max="10000"')
+                            + ui.field("per_day_calls", "Maks. kald pr. dag", settings.get("max_ai_calls_per_day"),
+                                       kind="number", attrs='min="0" max="100000"')
+                            + ui.field("per_day_usd", "Maks. forbrug pr. dag (USD, anslået)",
+                                       settings.get("max_estimated_cost_per_day"), kind="number",
+                                       attrs='step="0.1" min="0" max="1000"')
+                            + ui.button("Gem budget", small=True))
+    body = (ui.page_head("AI til agenterne", eyebrow="PLATFORM", text="Vælg AI-motor, budget og hvilke agenter der "
+                         "bruger AI. Alt andet kører videre på regler.")
+            + _settings_tabs("ai")
+            + '<div class="grid cols-2">' + ui.card("AI-motor", status + '<div class="section-gap">' + engine_body
+                                                    + "</div>")
+            + ui.card("Budget", budget_body, sub="Hvert kald reserveres før det sendes; er loftet nået, bruger "
+                                                 "agenterne reglerne.") + "</div>"
+            + '<div class="section-gap">' + agents_card + "</div>")
+    return render(req, "AI til agenterne", body, (("AI til agenterne", ""),))
+
+
+def ai_post(req: Request) -> Response:
+    from .. import ai_budget, ai_setup
+    from ..agents.settings import AgentSettings
+    s = cc(req)
+    action = req.field("action", limit=20)
+    who = actor(req)
+
+    def run() -> str:
+        if action == "engine":
+            name = ai_setup.set_engine(s.conn, s.settings.backup_dir, req.field("engine", limit=20), actor=who,
+                                       api_key=req.field("api_key", limit=300), model=req.field("model", limit=60),
+                                       now=s.clock())
+            return f"AI-motor: {name}. " + ("Test forbindelsen nedenfor." if "Ingen" not in name else "")
+        if action == "test":
+            return ai_setup.test(s.conn)
+        if action == "agent":
+            ai_setup.set_agent(s.conn, req.field("agent_id", limit=60), req.field("use_ai", limit=2) == "1",
+                               actor=who, now=s.clock())
+            return "Gemt. Gælder fra agentens næste opgave."
+        if action == "budget":
+            try:
+                total = float(req.field("total", limit=12).replace(",", "."))
+                calls = int(req.field("per_day_calls", limit=8))
+                per_day = float(req.field("per_day_usd", limit=10).replace(",", "."))
+            except ValueError:
+                raise ValueError("Skriv tal i alle felter") from None
+            ai_budget.set_limit(s.conn, "phase7_total_usd", total, actor=who, clock=s.clock)
+            settings = AgentSettings(s.conn)
+            settings.set("max_ai_calls_per_day", calls, actor=who, now=s.clock())
+            settings.set("max_estimated_cost_per_day", per_day, actor=who, now=s.clock())
+            return "Budgettet er gemt."
+        raise ValueError("Ukendt handling")
+
+    return act("/settings/ai", run)
+
+
 # -- social media ------------------------------------------------------------------------------------------------
 
 def _step(number: int, title: str, state: str, body: str) -> str:

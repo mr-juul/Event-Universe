@@ -274,95 +274,144 @@ def _flow_numbers(conn, st: dict, since: str, today: str, opens: dict) -> dict[s
     }
 
 
-def _flow(conn, st: dict, since: str, today: str, opens: dict) -> str:
-    running = {r[0]: r[1] for r in conn.execute("SELECT agent_id, COUNT(*) FROM agent_tasks WHERE status IN "
-                                                "('assigned', 'running') GROUP BY agent_id")}
+def _flow_data(conn, st: dict, since: str, today: str, opens: dict) -> dict:
+    """Everything the flow view shows, as data: the server draws it once, the browser keeps it live."""
+    from .. import ai_setup, workflow_config
+    running_rows = conn.execute(
+        "SELECT agent_id, task_type, description, started_at, updated_at FROM agent_tasks WHERE status IN "
+        "('assigned', 'running') ORDER BY updated_at").fetchall()
+    running: dict[str, list] = {}
+    for r in running_rows:
+        running.setdefault(r["agent_id"], []).append(
+            {"agent": AGENT_SHORT.get(r["agent_id"], r["agent_id"]),
+             "task": TASK_LABELS.get(r["task_type"], r["task_type"]), "title": (r["description"] or "")[:120],
+             "since": r["started_at"] or r["updated_at"]})
     waiting = {r[0]: r[1] for r in conn.execute("SELECT agent_id, COUNT(*) FROM agent_tasks WHERE status IN "
                                                 "('planned', 'pending') GROUP BY agent_id")}
-    done = {r[0]: (r[1], r[2] or 0) for r in conn.execute(
-        "SELECT agent_id, COUNT(*), SUM(status IN ('failed', 'denied')) FROM agent_runs WHERE started_at >= ? GROUP "
-        "BY agent_id", (since,))}
-    ingest_running = conn.execute("SELECT COUNT(*) FROM jobs WHERE job_type = 'ingest_source' AND state = "
-                                  "'running'").fetchone()[0]
+    done = {r[0]: (r[1], r[2] or 0, r[3]) for r in conn.execute(
+        "SELECT agent_id, COUNT(*), SUM(status IN ('failed', 'denied')), MAX(started_at) FROM agent_runs WHERE "
+        "started_at >= ? GROUP BY agent_id", (since,))}
+    ingest_running = [{"agent": "Hentning", "task": json.loads(r["payload_json"]).get("source_id", "kilde"),
+                       "title": "", "since": r["updated_at"]} for r in conn.execute(
+        "SELECT payload_json, updated_at FROM jobs WHERE job_type = 'ingest_source' AND state = 'running'")]
     ingest_waiting = conn.execute("SELECT COUNT(*) FROM jobs WHERE job_type = 'ingest_source' AND state IN ('queued', "
                                   "'retry')").fetchone()[0]
-    ingest_done = conn.execute("SELECT COUNT(*), SUM(status = 'failed') FROM source_runs WHERE started_at >= ?",
-                               (since,)).fetchone()
+    ingest_done = conn.execute("SELECT COUNT(*), SUM(status = 'failed'), MAX(started_at) FROM source_runs WHERE "
+                               "started_at >= ?", (since,)).fetchone()
     numbers = _flow_numbers(conn, st, since, today, opens)
-    state: dict[str, dict] = {}
+    ai_on = {a for a, on in ai_setup.agent_choices(conn).items() if on}
+    saved = workflow_config.layout(conn)
+    nodes = []
     for node in FLOW_NODES:
         nid, agents = node[0], node[3]
         if nid == "sources":
-            r, w, d, f = ingest_running, ingest_waiting, ingest_done[0] or 0, ingest_done[1] or 0
+            jobs, w, d, f, last = ingest_running, ingest_waiting, ingest_done[0] or 0, ingest_done[1] or 0, ingest_done[2]
         elif nid == "sites":
-            r, w, d, f = 0, 0, int(any(x["events"] for x in st["sites"])), 0
+            jobs, w, d, f, last = [], 0, int(any(x["events"] for x in st["sites"])), 0, None
         else:
-            r = sum(running.get(a, 0) for a in agents)
+            jobs = [j for a in agents for j in running.get(a, [])]
             w = sum(waiting.get(a, 0) for a in agents)
-            d = sum(done.get(a, (0, 0))[0] for a in agents)
-            f = sum(done.get(a, (0, 0))[1] for a in agents)
+            d = sum(done.get(a, (0, 0, None))[0] for a in agents)
+            f = sum(done.get(a, (0, 0, None))[1] for a in agents)
+            last = max((done[a][2] for a in agents if a in done and done[a][2]), default=None)
+        r = len(jobs)
         cls = "af-run" if r else "af-bad" if f and f >= d else "af-ok" if d else "af-wait" if w else "af-idle"
-        state[nid] = {"run": r, "wait": w, "done": d, "fail": f, "cls": cls}
-    nodes = {n[0]: n for n in FLOW_NODES}
+        x, y = saved.get(nid) or _pos(node)
+        value, label = numbers[nid]
+        nodes.append({"id": nid, "title": node[1], "sub": node[2], "x": round(x, 1), "y": round(y, 1), "cls": cls,
+                      "run": r, "wait": w, "done": d, "fail": f, "value": value, "label": label, "last": last,
+                      "jobs": jobs[:8], "agents": list(agents), "ai": bool(set(agents) & ai_on),
+                      "href": f"/agents/{agents[0]}" if agents else ("/sources" if nid == "sources" else "/sites")})
+    state = {n["id"]: n for n in nodes}
+    edges = [[a, b, bool(state[a]["done"] or state[a]["run"]), bool(state[a]["run"] or state[b]["run"])]
+             for a, b in FLOW_EDGES]
+    busy = sum(n["run"] for n in nodes)
+    return {"nodes": nodes, "edges": edges, "hub": {"x": _X0 + 3 * _COL + _NW / 2, "y": 46, "busy": busy},
+            "size": {"w": _NW, "h": _NH}}
+
+
+def _curve_xy(a: dict, b: dict) -> str:
+    ax, ay, bx, by = a["x"], a["y"], b["x"], b["y"]
+    if abs(ax - bx) < _NW * 0.6:  # stacked: vertical
+        down = by > ay
+        x = ax + _NW / 2
+        x1 = bx + _NW / 2
+        y0, y1 = (ay + _NH, by) if down else (ay, by + _NH)
+        mid = (y0 + y1) / 2
+        return f"M{x:.0f} {y0:.0f} C{x:.0f} {mid:.0f} {x1:.0f} {mid:.0f} {x1:.0f} {y1:.0f}"
+    left = ax < bx
+    x0, y0 = (ax + _NW, ay + _NH / 2) if left else (ax, ay + _NH / 2)
+    x1, y1 = (bx, by + _NH / 2) if left else (bx + _NW, by + _NH / 2)
+    bend = max(40, abs(x1 - x0) / 2) * (1 if left else -1)
+    return f"M{x0:.0f} {y0:.0f} C{x0 + bend:.0f} {y0:.0f} {x1 - bend:.0f} {y1:.0f} {x1:.0f} {y1:.0f}"
+
+
+def _flow_svg(data: dict) -> str:
+    """Server rendering (works without JavaScript; the browser replaces it with the interactive version)."""
+    nodes = {n["id"]: n for n in data["nodes"]}
+    hub = data["hub"]
     parts = ['<defs><filter id="af-glow" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur '
              'stdDeviation="6" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>'
              '</filter><linearGradient id="af-edge" x1="0" x2="1"><stop offset="0" stop-color="#5b6cff"/>'
              '<stop offset="1" stop-color="#22d3ee"/></linearGradient></defs>']
-    # orchestrator hub and its dispatch lines
-    hub_x, hub_y = _X0 + 3 * _COL + _NW / 2, 46
-    busy_total = sum(s["run"] for s in state.values())
-    for node in FLOW_NODES:
-        if not node[3]:
-            continue
-        x, y = _pos(node)
-        live = state[node[0]]["run"]
-        parts.append(f'<path class="af-spoke{" af-spoke-live" if live else ""}" d="M{hub_x:.0f} {hub_y + 22:.0f} '
-                     f'C{hub_x:.0f} {hub_y + 70:.0f} {x + _NW / 2:.0f} {y - 50:.0f} {x + _NW / 2:.0f} {y:.0f}"/>')
-    for a, b in FLOW_EDGES:
-        d = _curve(nodes[a], nodes[b])
-        flowing = state[a]["done"] or state[a]["run"]
-        hot = state[a]["run"] or state[b]["run"]
+    for n in data["nodes"]:
+        if n["agents"]:
+            parts.append(f'<path class="af-spoke{" af-spoke-live" if n["run"] else ""}" d="M{hub["x"]:.0f} '
+                         f'{hub["y"] + 22:.0f} C{hub["x"]:.0f} {hub["y"] + 70:.0f} {n["x"] + _NW / 2:.0f} '
+                         f'{n["y"] - 50:.0f} {n["x"] + _NW / 2:.0f} {n["y"]:.0f}"/>')
+    for a, b, flowing, hot in data["edges"]:
+        d = _curve_xy(nodes[a], nodes[b])
         parts.append(f'<path class="af-edge{" af-flow" if flowing else ""}{" af-hot" if hot else ""}" d="{d}"/>')
-        if hot or flowing:
-            for i in range(3 if hot else 1):
-                parts.append(f'<circle class="af-dot{" af-dot-hot" if hot else ""}" r="{3.2 if hot else 2.4}">'
-                             f'<animateMotion dur="{1.8 if hot else 4.5}s" begin="{i * 0.6:.1f}s" '
-                             f'repeatCount="indefinite" path="{d}"/></circle>')
-    parts.append(f'<g class="af-hub{" af-hub-busy" if busy_total else ""}"><circle cx="{hub_x:.0f}" cy="{hub_y:.0f}" '
-                 f'r="22"/><text x="{hub_x:.0f}" y="{hub_y + 4:.0f}" text-anchor="middle" class="af-hub-icon">◎</text>'
-                 f'<text x="{hub_x + 32:.0f}" y="{hub_y - 3:.0f}" class="af-title">Orkestrator</text>'
-                 f'<text x="{hub_x + 32:.0f}" y="{hub_y + 13:.0f}" class="af-sub">{busy_total} agent(er) arbejder nu'
-                 f'</text></g>')
-    for node in FLOW_NODES:
-        nid, title, sub = node[0], node[1], node[2]
-        x, y = _pos(node)
-        s = state[nid]
-        value, label = numbers[nid]
-        badges = (f'<tspan class="af-b-run">▶ {s["run"]}</tspan> ' if s["run"] else "") + \
-                 (f'<tspan class="af-b-wait">◷ {s["wait"]}</tspan> ' if s["wait"] else "") + \
-                 (f'<tspan class="af-b-done">✓ {s["done"]}</tspan>' if s["done"] else "") + \
-                 (f' <tspan class="af-b-fail">✕ {s["fail"]}</tspan>' if s["fail"] else "")
-        href = f"/agents/{node[3][0]}" if node[3] else ("/sources" if nid == "sources" else "/sites")
-        tip = (f"{title}: {s['run']} i gang, {s['wait']} venter, {s['done']} kørsler det seneste døgn"
-               + (f", {s['fail']} fejlede" if s["fail"] else ""))
+        for i in range(3 if hot else 1 if flowing else 0):
+            parts.append(f'<circle class="af-dot{" af-dot-hot" if hot else ""}" r="{3.2 if hot else 2.4}">'
+                         f'<animateMotion dur="{1.8 if hot else 4.5}s" begin="{i * 0.6:.1f}s" '
+                         f'repeatCount="indefinite" path="{d}"/></circle>')
+    parts.append(f'<g class="af-hub{" af-hub-busy" if hub["busy"] else ""}"><circle cx="{hub["x"]:.0f}" '
+                 f'cy="{hub["y"]:.0f}" r="22"/><text x="{hub["x"]:.0f}" y="{hub["y"] + 4:.0f}" text-anchor="middle" '
+                 f'class="af-hub-icon">◎</text><text x="{hub["x"] + 32:.0f}" y="{hub["y"] - 3:.0f}" '
+                 f'class="af-title">Orkestrator</text><text x="{hub["x"] + 32:.0f}" y="{hub["y"] + 13:.0f}" '
+                 f'class="af-sub">{hub["busy"]} agent(er) arbejder nu</text></g>')
+    for n in data["nodes"]:
+        x, y = n["x"], n["y"]
+        badges = (f'<tspan class="af-b-run">▶ {n["run"]}</tspan> ' if n["run"] else "") + \
+                 (f'<tspan class="af-b-wait">◷ {n["wait"]}</tspan> ' if n["wait"] else "") + \
+                 (f'<tspan class="af-b-done">✓ {n["done"]}</tspan>' if n["done"] else "") + \
+                 (f' <tspan class="af-b-fail">✕ {n["fail"]}</tspan>' if n["fail"] else "")
+        tip = (f"{n['title']}: {n['run']} i gang, {n['wait']} venter, {n['done']} kørsler det seneste døgn"
+               + (f", {n['fail']} fejlede" if n["fail"] else ""))
+        ai = (f'<text x="{x + _NW - 10}" y="{y + 41}" text-anchor="end" class="af-ai">AI</text>' if n["ai"] else "")
         parts.append(
-            f'<a href="{href}" class="af-node {s["cls"]}"><title>{h(tip)}</title>'
+            f'<a href="{h(n["href"])}" class="af-node {n["cls"]}" data-node="{h(n["id"])}"><title>{h(tip)}</title>'
             f'<rect x="{x}" y="{y}" width="{_NW}" height="{_NH}" rx="12"/>'
             f'<rect class="af-bar" x="{x}" y="{y + 10}" width="3" height="{_NH - 20}" rx="1.5"/>'
-            f'<text x="{x + 14}" y="{y + 21}" class="af-title">{h(title)}</text>'
-            f'<text x="{x + 14}" y="{y + 37}" class="af-sub">{h(sub)}</text>'
-            f'<text x="{x + 14}" y="{y + 57}" class="af-badges">{badges or IDLE}'
-            f'</text><text x="{x + _NW - 10}" y="{y + 24}" text-anchor="end" class="af-num">{ui.num(value)}</text>'
-            f'<text x="{x + _NW - 10}" y="{y + 57}" text-anchor="end" class="af-numcap">{h(label)}</text></a>')
-    width = _X0 * 2 + 6 * _COL + _NW
-    height = _Y0 + 2 * _ROW + _NH + 24
-    svg = (f'<svg class="af-svg" viewBox="0 0 {width} {height:.0f}" role="img" aria-label="Agenternes arbejde som '
-           f'flow: fra kilder til sites">{"".join(parts)}</svg>')
+            f'<text x="{x + 14}" y="{y + 21}" class="af-title">{h(n["title"])}</text>'
+            f'<text x="{x + 14}" y="{y + 37}" class="af-sub">{h(n["sub"])}</text>'
+            f'<text x="{x + 14}" y="{y + 57}" class="af-badges">{badges or IDLE}</text>'
+            f'<text x="{x + _NW - 10}" y="{y + 24}" text-anchor="end" class="af-num">{ui.num(n["value"])}</text>'
+            f'<text x="{x + _NW - 10}" y="{y + 57}" text-anchor="end" class="af-numcap">{h(n["label"])}</text>'
+            f'{ai}</a>')
+    width = max(_X0 * 2 + 6 * _COL + _NW, max(n["x"] for n in data["nodes"]) + _NW + _X0)
+    height = max(_Y0 + 2 * _ROW + _NH + 24, max(n["y"] for n in data["nodes"]) + _NH + 24)
+    return (f'<svg class="af-svg" viewBox="0 0 {width:.0f} {height:.0f}" role="img" aria-label="Agenternes arbejde '
+            f'som flow: fra kilder til sites">{"".join(parts)}</svg>')
+
+
+def _flow(conn, st: dict, since: str, today: str, opens: dict, *, editable: bool = False, csrf: str = "") -> str:
+    data = _flow_data(conn, st, since, today, opens)
+    blob = json.dumps(data, ensure_ascii=False, default=str).replace("</", "<\\/")
+    tools = ('<div class="af-tools" data-af-tools><button type="button" class="af-btn" data-af="in" title="Zoom ind">'
+             '+</button><button type="button" class="af-btn" data-af="out" title="Zoom ud">−</button><button '
+             'type="button" class="af-btn" data-af="fit" title="Vis alt">Tilpas</button>'
+             + ('<button type="button" class="af-btn" data-af="reset" title="Sæt boksene tilbage">Nulstil layout'
+                '</button>' if editable else "")
+             + '<span class="af-hint">Scroll for at zoome · træk i baggrunden for at flytte'
+             + (" · træk i en boks for at flytte den" if editable else "") + " · klik på en agent</span></div>")
     legend = ('<div class="af-legend"><span><i class="af-l-run"></i>arbejder nu</span><span><i class="af-l-ok"></i>'
               'kørt det seneste døgn</span><span><i class="af-l-wait"></i>har opgaver i kø</span><span><i '
-              'class="af-l-bad"></i>fejler</span><span>Prikkerne viser data, der flyder videre. Klik på en agent.'
-              '</span></div>')
-    return svg + legend
+              'class="af-l-bad"></i>fejler</span><span><b class="af-ai-key">AI</b> bruger AI</span><span>Prikkerne '
+              'viser data, der flyder videre.</span></div>')
+    return (f'{tools}<div class="af-stage" data-af-stage data-editable="{int(editable)}" data-csrf="{h(csrf)}">'
+            f'{_flow_svg(data)}</div><script type="application/json" id="af-data">{blob}</script>{legend}')
 
 
 def _feed(conn, now) -> str:
@@ -434,6 +483,142 @@ def orchestration_autopilot(req: Request) -> Response:
         AgentSettings(s.conn).set(key, int(value), actor=actor(req), now=s.clock())
         names = {"autopilot": "Autopilot", "auto_press_images": "Pressebilleder"}
         return f"{names[key]} er slået {'til' if value == '1' else 'fra'}."
+
+    return act("/orchestration", run)
+
+
+STEP_ICON = {"research": "🔎", "draft": "✍️", "images": "🖼️", "seo": "🔍", "geo": "🧭", "review": "✅",
+             "verify": "🔎", "enrich": "🏷️", "assess": "⚖️", "scan": "📈", "select": "🎯"}
+
+
+def _workflow_editor(req: Request, conn, workers: int) -> str:
+    """Change which steps wait for which (same waits = they start together), how often the fixed runs happen and
+    how many agents may work at once."""
+    from .. import workflow_config as wc
+    from ..agents.orchestrator import AUTOPILOT, PERIODIC, PLANS
+    admin = can(req, "admin")
+    cards = []
+    for wtype in wc.EDITABLE:
+        plan = wc.plan_for(conn, wtype)
+        lanes = wc.stages(plan)
+        info = {s: (t, a, deps) for s, t, a, deps, _ in plan}
+        lane_html = "".join(
+            f'<div class="wf-stage"><div class="wf-stage-n">{"Start" if i == 0 else f"Derefter ({i})"}</div>'
+            + "".join(f'<div class="wf-step"><span>{STEP_ICON.get(s, "•")}</span><div><strong>'
+                      f'{h(TASK_LABELS.get(info[s][0], s))}</strong><div class="small muted">'
+                      f'{h(AGENT_SHORT.get(info[s][1], info[s][1]))}</div></div></div>' for s in stage)
+            + ("" if len(stage) == 1 else f'<div class="wf-together">{len(stage)} kører samtidigt</div>')
+            + "</div>" for i, stage in enumerate(lanes))
+        form = ""
+        if admin:
+            required = wc.REQUIRED.get(wtype, {})
+            steps = [s for s, *_ in PLANS[wtype]]
+            rows = []
+            for s in steps:
+                boxes = []
+                for other in steps:
+                    if other == s:
+                        continue
+                    must = other in required.get(s, set())
+                    checked = other in info[s][2]
+                    boxes.append(f'<label class="wf-box{" wf-must" if must else ""}"><input type="checkbox" '
+                                 f'name="dep:{h(s)}" value="{h(other)}"{" checked" if checked or must else ""}'
+                                 f'{" disabled" if must else ""}>{h(TASK_LABELS.get(info[other][0], other))}</label>'
+                                 + (f'<input type="hidden" name="dep:{h(s)}" value="{h(other)}">' if must else ""))
+                rows.append(f'<tr><th>{h(TASK_LABELS.get(info[s][0], s))}</th><td>{"".join(boxes)}</td></tr>')
+            form = ('<details class="wf-edit"><summary>Ret rækkefølgen</summary>'
+                    + ui.post_form(req, "/orchestration/workflow",
+                                   f'<input type="hidden" name="workflow" value="{wtype}"><table class="wf-matrix">'
+                                   f'<thead><tr><th>Trin</th><th>… venter på</th></tr></thead><tbody>{"".join(rows)}'
+                                   "</tbody></table><p class=\"small muted\">Trin der venter på de samme trin, starter "
+                                   "samtidigt. Låste felter kan ikke fjernes: trinnet bruger resultatet.</p>"
+                                   + ui.button("Gem rækkefølge", kind="primary", small=True, name="action",
+                                               value="save") + " "
+                                   + ui.button("Standard", small=True, name="action", value="reset"), cls="")
+                    + "</details>")
+        cards.append(ui.card(wc.TITLES.get(wtype, wtype), f'<div class="wf-lanes">{lane_html}</div>{form}'))
+    periodic_rows = []
+    for wtype, _, _, hours, enabled in wc.periodic(conn, PERIODIC + AUTOPILOT):
+        agent = PLANS[wtype][0][2]
+        control = (ui.post_form(req, "/orchestration/periodic",
+                                f'<input type="hidden" name="workflow" value="{wtype}"><input type="number" '
+                                f'name="hours" min="1" max="168" value="{hours}" aria-label="Timer"> timer '
+                                f'<label><input type="checkbox" name="enabled" value="1"{" checked" if enabled else ""}>'
+                                " aktiv</label> " + ui.button("Gem", small=True), cls="inline wf-inline") if admin else
+                   f"hver {hours}. time" + ("" if enabled else " (slået fra)"))
+        periodic_rows.append([h(wc.TITLES.get(wtype, wtype)), h(AGENT_SHORT.get(agent, agent)), control])
+    parallel = (ui.post_form(req, "/orchestration/parallel",
+                             f'<input type="number" name="workers" min="1" max="16" value="{workers}" '
+                             'aria-label="Samtidige agenter"> ' + ui.button("Gem", small=True), cls="inline wf-inline")
+                if admin else ui.num(workers))
+    periodic_card = ui.card("Faste kørsler og samtidighed", ui.kv([("Agenter der må arbejde samtidigt", parallel)])
+                            + ui.table(["Kørsel", "Agent", "Hvor ofte"], periodic_rows),
+                            sub="Faste kørsler startes af orkestratoren; flere starter samtidigt, når de er forfaldne "
+                                "på samme tid. Autopilot-kørslerne kører kun med autopilot slået til.")
+    return ('<h2 class="section-gap af-h2">Arbejdsgange</h2><div class="grid cols-2">' + "".join(cards)
+            + periodic_card + "</div>")
+
+
+def orchestration_state(req: Request) -> Response:
+    """Live data for the flow view (polled by the browser)."""
+    s = cc(req)
+    now = s.clock()
+    today = now.astimezone().date().isoformat()
+    since = iso(now - timedelta(days=1))
+    st = _stats(s.conn, today)
+    data = _flow_data(s.conn, st, since, today, autopilot.open_items(s.conn))
+    data["feed"] = _feed(s.conn, now)
+    return Response.json(data)
+
+
+def orchestration_layout(req: Request) -> Response:
+    from .. import workflow_config as wc
+    s = cc(req)
+    if req.field("reset", limit=2) == "1":
+        wc.reset_layout(s.conn)
+        return Response.json({"ok": True})
+    try:
+        positions = json.loads(req.field("positions", limit=20000) or "{}")
+        clean = {str(k): (float(v[0]), float(v[1])) for k, v in positions.items()}
+    except (ValueError, TypeError, IndexError, AttributeError):
+        return Response.json({"error": "invalid layout"}, 400)
+    return Response.json({"saved": wc.save_layout(s.conn, clean, known={n[0] for n in FLOW_NODES})})
+
+
+def orchestration_post(req: Request) -> Response:
+    from .. import workflow_config as wc
+    s = cc(req)
+    target = req.params["target"]
+
+    def run() -> str:
+        if target == "workflow":
+            wtype = req.field("workflow", limit=40)
+            if req.field("action", limit=10) == "reset":
+                wc.reset(s.conn, wtype, actor=actor(req))
+                return "Arbejdsgangen bruger standardrækkefølgen igen."
+            from ..agents.orchestrator import PLANS
+            if wtype not in PLANS:
+                raise ValueError("Ukendt arbejdsgang")
+            deps = {step: req.form.get(f"dep:{step}", []) for step, *_ in PLANS[wtype]}
+            lanes = wc.set_dependencies(s.conn, wtype, deps, actor=actor(req), now=s.clock())
+            return (f"Gemt: {len(lanes)} etaper. Nye opgaver følger den nye rækkefølge (igangværende kører færdig "
+                    "som de var).")
+        if target == "periodic":
+            try:
+                hours = int(req.field("hours", limit=4))
+            except ValueError:
+                raise ValueError("Skriv et antal timer") from None
+            wc.set_periodic(s.conn, req.field("workflow", limit=40), hours, req.field("enabled", limit=2) == "1",
+                            actor=actor(req), now=s.clock())
+            return "Den faste kørsel er gemt."
+        if target == "parallel":
+            try:
+                workers = max(1, min(16, int(req.field("workers", limit=3))))
+            except ValueError:
+                raise ValueError("Skriv et tal") from None
+            AgentSettings(s.conn).set("max_concurrent_tasks", workers, actor=actor(req), now=s.clock())
+            return f"Op til {workers} agenter arbejder nu samtidigt."
+        raise ValueError("Ukendt handling")
 
     return act("/orchestration", run)
 
@@ -557,11 +742,13 @@ def orchestration(req: Request) -> Response:
             (ui.num(content.get("approved", 0)), "artikler klar", ""),
             (ui.num(waiting_human), "venter på dig", "af-kpi-ok" if not waiting_human else "af-kpi-warn"),
             ("Til" if pilot else "Fra", "autopilot", "af-kpi-ok" if pilot else "af-kpi-warn")))
-    canvas = (f'<section class="af-canvas" data-live-refresh="/orchestration" aria-label="Live flow">'
+    admin = can(req, "admin")
+    canvas = (f'<section class="af-canvas" data-live-refresh="/orchestration/state" aria-label="Live flow">'
               f'<div class="af-top"><div class="af-kpis">{kpis}</div><span class="af-live"><i></i>LIVE · opdateres '
-              f'hvert 15. sekund</span></div><div class="af-body"><div class="af-graph">'
-              f'{_flow(conn, st, since, today, open_items)}</div><aside class="af-side"><h3>Seneste aktivitet</h3>'
-              f'{_feed(conn, now)}</aside></div></section>')
+              f'hvert 10. sekund</span></div><div class="af-body"><div class="af-graph">'
+              f'{_flow(conn, st, since, today, open_items, editable=admin, csrf=req.session.csrf_token if req.session else "")}'
+              f'</div><aside class="af-side"><div class="af-panel" data-af-panel hidden></div><h3>Seneste aktivitet</h3>'
+              f'<div data-af-feed>{_feed(conn, now)}</div></aside></div></section>')
     body = (ui.page_head("Orkestrering", eyebrow="AGENT OPERATIONS", text=(
         "Hele redaktionen som et levende flow: orkestratoren fordeler opgaver til agenterne, og data flyder fra "
         "kilder til sites og sociale medier. Lysende agenter arbejder lige nu."),
@@ -575,6 +762,7 @@ def orchestration(req: Request) -> Response:
             + '<div class="section-gap">' + ui.card("Redaktionen", run_card) + "</div></div></div>"
             + '<details class="section-gap af-details"><summary>Detaljer pr. trin (swimlanes)</summary>'
             + board + "</details>"
+            + _workflow_editor(req, conn, workers)
             + '<div class="section-gap">' + ui.card("Agenterne", ui.table(["Agent", "Status", "Kørsler"], agents_rows),
                                                     flush=True, sub="Klik for at se og redigere instruktioner")
             + "</div>")

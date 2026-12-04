@@ -208,6 +208,7 @@ def _settings_tabs(active: str) -> str:
                     ("System settings", "/settings/system", active == "system"), ("Hosting", "/settings/hosting",
                                                                                    active == "hosting"),
                     ("Sociale medier", "/settings/social", active == "social"),
+                    ("AI til agenterne", "/settings/ai", active == "ai"),
                     ("Updates", "/settings/updates", active == "updates")])
 
 

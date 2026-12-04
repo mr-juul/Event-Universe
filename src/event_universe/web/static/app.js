@@ -413,19 +413,201 @@
   }
 })();
 
-// Orkestrering: refresh the live flow in place every 15 s (only while the tab is visible).
+// Orkestrering: interactive flow (zoom, pan, drag boxes, click for details) kept live from /orchestration/state.
 (function () {
   "use strict";
-  var box = document.querySelector("[data-live-refresh]");
-  if (!box || !window.fetch || !window.DOMParser) { return; }
-  setInterval(function () {
-    if (document.hidden) { return; }
-    fetch(box.getAttribute("data-live-refresh"), { credentials: "same-origin" }).then(function (r) {
-      return r.ok ? r.text() : null;
-    }).then(function (html) {
-      if (!html) { return; }
-      var fresh = new DOMParser().parseFromString(html, "text/html").querySelector("[data-live-refresh]");
-      if (fresh) { box.innerHTML = fresh.innerHTML; }
-    }).catch(function () { /* keep the current view */ });
-  }, 15000);
+  var stage = document.querySelector("[data-af-stage]");
+  var source = document.getElementById("af-data");
+  if (!stage || !source || !window.fetch) { return; }
+  var NS = "http://www.w3.org/2000/svg";
+  var data = JSON.parse(source.textContent);
+  var editable = stage.getAttribute("data-editable") === "1";
+  var csrf = stage.getAttribute("data-csrf") || "";
+  var W = data.size.w, H = data.size.h;
+  var panel = document.querySelector("[data-af-panel]");
+  var feed = document.querySelector("[data-af-feed]");
+  var selected = null, vb = null, svg = null, dragging = null, panning = null, moved = false, downNode = null;
+
+  function el(name, attrs, parent, text) {
+    var n = document.createElementNS(NS, name);
+    Object.keys(attrs || {}).forEach(function (k) { n.setAttribute(k, attrs[k]); });
+    if (text !== undefined) { n.textContent = text; }
+    if (parent) { parent.appendChild(n); }
+    return n;
+  }
+  function byId() { var m = {}; data.nodes.forEach(function (n) { m[n.id] = n; }); return m; }
+  function curve(a, b) {
+    if (Math.abs(a.x - b.x) < W * 0.6) {
+      var down = b.y > a.y, x0 = a.x + W / 2, x1 = b.x + W / 2;
+      var y0 = down ? a.y + H : a.y, y1 = down ? b.y : b.y + H, mid = (y0 + y1) / 2;
+      return "M" + x0 + " " + y0 + " C" + x0 + " " + mid + " " + x1 + " " + mid + " " + x1 + " " + y1;
+    }
+    var left = a.x < b.x;
+    var sx = left ? a.x + W : a.x, sy = a.y + H / 2, ex = left ? b.x : b.x + W, ey = b.y + H / 2;
+    var bend = Math.max(40, Math.abs(ex - sx) / 2) * (left ? 1 : -1);
+    return "M" + sx + " " + sy + " C" + (sx + bend) + " " + sy + " " + (ex - bend) + " " + ey + " " + ex + " " + ey;
+  }
+  function bounds() {
+    var xs = data.nodes.map(function (n) { return n.x; }), ys = data.nodes.map(function (n) { return n.y; });
+    var x0 = Math.min.apply(null, xs.concat([data.hub.x - 40])), y0 = Math.min.apply(null, ys.concat([data.hub.y - 40]));
+    var x1 = Math.max.apply(null, xs) + W, y1 = Math.max.apply(null, ys) + H;
+    return { x: x0 - 30, y: y0 - 20, w: x1 - x0 + 60, h: y1 - y0 + 50 };
+  }
+  function applyView() { svg.setAttribute("viewBox", [vb.x, vb.y, vb.w, vb.h].join(" ")); }
+
+  function draw() {
+    var keep = vb;
+    stage.innerHTML = "";
+    svg = el("svg", { "class": "af-svg af-live-svg", role: "img", "aria-label": "Agenternes arbejde som flow" }, stage);
+    stage.insertAdjacentHTML("afterbegin", "");
+    var defs = el("defs", {}, svg);
+    var f = el("filter", { id: "af-glow", x: "-40%", y: "-40%", width: "180%", height: "180%" }, defs);
+    el("feGaussianBlur", { stdDeviation: "6", result: "b" }, f);
+    var merge = el("feMerge", {}, f); el("feMergeNode", { "in": "b" }, merge); el("feMergeNode", { "in": "SourceGraphic" }, merge);
+    var g = el("linearGradient", { id: "af-edge", x1: "0", x2: "1" }, defs);
+    el("stop", { offset: "0", "stop-color": "#5b6cff" }, g); el("stop", { offset: "1", "stop-color": "#22d3ee" }, g);
+    var nodes = byId(), hub = data.hub;
+    var spokes = el("g", {}, svg), edges = el("g", {}, svg), boxes = el("g", {}, svg);
+    data.nodes.forEach(function (n) {
+      if (!n.agents.length) { return; }
+      el("path", { "class": "af-spoke" + (n.run ? " af-spoke-live" : ""), "data-spoke": n.id,
+        d: "M" + hub.x + " " + (hub.y + 22) + " C" + hub.x + " " + (hub.y + 70) + " " + (n.x + W / 2) + " " + (n.y - 50) + " " + (n.x + W / 2) + " " + n.y }, spokes);
+    });
+    data.edges.forEach(function (e) {
+      var d = curve(nodes[e[0]], nodes[e[1]]);
+      var grp = el("g", { "data-edge": e[0] + ">" + e[1] }, edges);
+      el("path", { "class": "af-edge" + (e[2] ? " af-flow" : "") + (e[3] ? " af-hot" : ""), d: d }, grp);
+      var count = e[3] ? 3 : e[2] ? 1 : 0;
+      for (var i = 0; i < count; i++) {
+        var c = el("circle", { "class": "af-dot" + (e[3] ? " af-dot-hot" : ""), r: e[3] ? 3.2 : 2.4 }, grp);
+        el("animateMotion", { dur: (e[3] ? 1.8 : 4.5) + "s", begin: (i * 0.6) + "s", repeatCount: "indefinite", path: d }, c);
+      }
+    });
+    var hg = el("g", { "class": "af-hub" + (hub.busy ? " af-hub-busy" : "") }, svg);
+    el("circle", { cx: hub.x, cy: hub.y, r: 22 }, hg);
+    el("text", { x: hub.x, y: hub.y + 4, "text-anchor": "middle", "class": "af-hub-icon" }, hg, "\u25CE");
+    el("text", { x: hub.x + 32, y: hub.y - 3, "class": "af-title" }, hg, "Orkestrator");
+    el("text", { x: hub.x + 32, y: hub.y + 13, "class": "af-sub" }, hg, hub.busy + " agent(er) arbejder nu");
+    data.nodes.forEach(function (n) {
+      var a = el("g", { "class": "af-node " + n.cls + (selected === n.id ? " af-selected" : "") + (editable ? " af-draggable" : ""),
+        "data-node": n.id, tabindex: "0", role: "button", "aria-label": n.title }, boxes);
+      el("title", {}, a, n.title + ": " + n.run + " i gang, " + n.wait + " venter, " + n.done + " k\u00f8rsler i dag");
+      el("rect", { x: n.x, y: n.y, width: W, height: H, rx: 12 }, a);
+      el("rect", { "class": "af-bar", x: n.x, y: n.y + 10, width: 3, height: H - 20, rx: 1.5 }, a);
+      el("text", { x: n.x + 14, y: n.y + 21, "class": "af-title" }, a, n.title);
+      el("text", { x: n.x + 14, y: n.y + 37, "class": "af-sub" }, a, n.sub);
+      var b = el("text", { x: n.x + 14, y: n.y + 57, "class": "af-badges" }, a);
+      var any = false;
+      [["run", "af-b-run", "\u25B6 "], ["wait", "af-b-wait", "\u25F7 "], ["done", "af-b-done", "\u2713 "], ["fail", "af-b-fail", "\u2715 "]]
+        .forEach(function (k) { if (n[k[0]]) { any = true; el("tspan", { "class": k[1] }, b, k[2] + n[k[0]] + "  "); } });
+      if (!any) { el("tspan", { "class": "af-b-idle" }, b, "hviler"); }
+      el("text", { x: n.x + W - 10, y: n.y + 24, "text-anchor": "end", "class": "af-num" }, a, String(n.value));
+      el("text", { x: n.x + W - 10, y: n.y + 57, "text-anchor": "end", "class": "af-numcap" }, a, n.label);
+      if (n.ai) { el("text", { x: n.x + W - 10, y: n.y + 41, "text-anchor": "end", "class": "af-ai" }, a, "AI"); }
+    });
+    vb = keep || bounds();
+    applyView();
+  }
+
+  function ago(iso) {
+    if (!iso) { return ""; }
+    var s = (Date.now() - new Date(iso).getTime()) / 1000;
+    return s < 90 ? Math.max(1, Math.round(s)) + " sek" : s < 5400 ? Math.round(s / 60) + " min" : Math.round(s / 3600) + " t";
+  }
+  function esc(t) { var d = document.createElement("div"); d.textContent = t == null ? "" : String(t); return d.innerHTML; }
+  function showPanel() {
+    if (!panel) { return; }
+    var n = selected && byId()[selected];
+    if (!n) { panel.hidden = true; return; }
+    var jobs = n.jobs.length ? n.jobs.map(function (j) {
+      return "<li><strong>" + esc(j.agent) + "</strong> " + esc(j.task) + (j.title ? "<div class=\"af-feed-time\">" + esc(j.title) + "</div>" : "") +
+        "<div class=\"af-feed-time\">i gang i " + esc(ago(j.since)) + "</div></li>";
+    }).join("") : "<li class=\"af-feed-time\">Ingen arbejder lige nu.</li>";
+    panel.innerHTML = "<button type=\"button\" class=\"af-close\" data-af-close aria-label=\"Luk\">\u00d7</button><h3>" + esc(n.title) + "</h3>" +
+      "<p class=\"af-feed-time\">" + esc(n.sub) + (n.ai ? " \u00b7 bruger AI" : "") + "</p>" +
+      "<dl class=\"af-dl\"><dt>Arbejder nu</dt><dd>" + n.run + "</dd><dt>Venter</dt><dd>" + n.wait + "</dd><dt>K\u00f8rsler i dag</dt><dd>" + n.done +
+      (n.fail ? " (" + n.fail + " fejl)" : "") + "</dd><dt>Seneste</dt><dd>" + (n.last ? esc(ago(n.last)) + " siden" : "\u2013") + "</dd></dl>" +
+      "<ul class=\"af-feed\">" + jobs + "</ul><p><a class=\"af-link\" href=\"" + esc(n.href) + "\">\u00c5bn " + esc(n.title) + " \u2192</a></p>";
+    panel.hidden = false;
+  }
+
+  function point(ev) {
+    var r = svg.getBoundingClientRect();
+    return { x: vb.x + (ev.clientX - r.left) / r.width * vb.w, y: vb.y + (ev.clientY - r.top) / r.height * vb.h };
+  }
+  function zoom(factor, cx, cy) {
+    var nw = Math.max(300, Math.min(4000, vb.w * factor)), k = nw / vb.w;
+    cx = cx === undefined ? vb.x + vb.w / 2 : cx; cy = cy === undefined ? vb.y + vb.h / 2 : cy;
+    vb = { x: cx - (cx - vb.x) * k, y: cy - (cy - vb.y) * k, w: nw, h: vb.h * k };
+    applyView();
+  }
+  stage.addEventListener("wheel", function (ev) {
+    ev.preventDefault();
+    var p = point(ev); zoom(ev.deltaY < 0 ? 0.85 : 1.18, p.x, p.y);
+  }, { passive: false });
+  stage.addEventListener("pointerdown", function (ev) {
+    var node = ev.target.closest("[data-node]");
+    moved = false;
+    downNode = node ? node.getAttribute("data-node") : null;
+    if (node && editable) {
+      var n = byId()[node.getAttribute("data-node")], p = point(ev);
+      dragging = { n: n, dx: p.x - n.x, dy: p.y - n.y };
+    } else if (!node) {
+      panning = { x: ev.clientX, y: ev.clientY, vb: { x: vb.x, y: vb.y, w: vb.w, h: vb.h } };
+    }
+    if (dragging || panning) { stage.setPointerCapture(ev.pointerId); }
+  });
+  stage.addEventListener("pointermove", function (ev) {
+    if (dragging) {
+      var p = point(ev);
+      var nx = Math.round((p.x - dragging.dx) / 4) * 4, ny = Math.round((p.y - dragging.dy) / 4) * 4;
+      if (Math.abs(nx - dragging.n.x) + Math.abs(ny - dragging.n.y) > 2) { moved = true; }
+      dragging.n.x = nx; dragging.n.y = ny; draw();
+    } else if (panning) {
+      var r = svg.getBoundingClientRect();
+      var dx = (ev.clientX - panning.x) / r.width * vb.w, dy = (ev.clientY - panning.y) / r.height * vb.h;
+      if (Math.abs(dx) + Math.abs(dy) > 2) { moved = true; }
+      vb = { x: panning.vb.x - dx, y: panning.vb.y - dy, w: vb.w, h: vb.h }; applyView();
+    }
+  });
+  stage.addEventListener("pointerup", function (ev) {
+    if (dragging && moved) { save(dragging.n); }
+    else if (!moved && downNode) { selected = downNode; draw(); showPanel(); }
+    dragging = null; panning = null; downNode = null;
+  });
+  stage.addEventListener("keydown", function (ev) {
+    var node = ev.target.closest("[data-node]");
+    if (node && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); selected = node.getAttribute("data-node"); draw(); showPanel(); }
+  });
+  document.addEventListener("click", function (ev) {
+    var b = ev.target.closest("[data-af]");
+    if (ev.target.closest("[data-af-close]")) { selected = null; draw(); showPanel(); return; }
+    if (!b) { return; }
+    var what = b.getAttribute("data-af");
+    if (what === "in") { zoom(0.8); } else if (what === "out") { zoom(1.25); }
+    else if (what === "fit") { vb = bounds(); applyView(); }
+    else if (what === "reset" && window.confirm("S\u00e6t alle bokse tilbage til standardplaceringen?")) {
+      post({ reset: "1" }).then(function () { window.location.reload(); });
+    }
+  });
+  function post(fields) {
+    var body = new URLSearchParams(); body.append("csrf", csrf);
+    Object.keys(fields).forEach(function (k) { body.append(k, fields[k]); });
+    return fetch("/orchestration/layout", { method: "POST", body: body, credentials: "same-origin",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" } });
+  }
+  function save(n) { var pos = {}; pos[n.id] = [n.x, n.y]; post({ positions: JSON.stringify(pos) }); }
+
+  function refresh() {
+    if (document.hidden || dragging || panning) { return; }
+    fetch("/orchestration/state", { credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (fresh) {
+        if (!fresh) { return; }
+        data = fresh;
+        if (feed && fresh.feed) { feed.innerHTML = fresh.feed; }
+        draw(); showPanel();
+      }).catch(function () { /* keep the current view */ });
+  }
+  draw();
+  setInterval(refresh, 10000);
 })();

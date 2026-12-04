@@ -247,38 +247,61 @@ def compose_for_site(conn: sqlite3.Connection, site: sqlite3.Row, *, today: date
     return out
 
 
-def plan_posts(conn: sqlite3.Connection, *, actor: str, now: datetime | None = None) -> dict[str, Any]:
-    """Queue today's posts for every channel, up to the channel's daily limit; nothing is posted twice."""
-    now = now or utc_now()
+def _post_key(site_id: str, network: str, cand: dict) -> str:
+    return f"{site_id}|{network}|{cand['subject_type']}|{cand['subject_id']}"
+
+
+def _channel_plan(conn: sqlite3.Connection, now: datetime) -> list[tuple[sqlite3.Row, list[dict]]]:
+    """For every channel, the candidates that would be posted today (within the daily limit, never twice)."""
     today = now.astimezone().date()
     day_start = iso(datetime.combine(today, datetime.min.time()).astimezone())
-    queued = 0
-    per_channel = []
+    out = []
     for ch in conn.execute("SELECT c.*, s.domain, s.active, s.radius_km FROM social_channels c JOIN sites s ON "
                            "s.site_id = c.site_id").fetchall():
         used = conn.execute("SELECT COUNT(*) FROM social_posts WHERE site_id = ? AND network = ? AND created_at >= ? "
                             "AND status IN ('queued', 'posted')", (ch["site_id"], ch["network"], day_start)).fetchone()[0]
         room = max(0, ch["max_posts_per_day"] - used)
+        posted = {(r[0], r[1]) for r in conn.execute("SELECT subject_type, subject_id FROM social_posts WHERE "
+                                                     "site_id = ? AND network = ?", (ch["site_id"], ch["network"]))}
+        chosen = []
+        for cand in compose_for_site(conn, ch, today=today) if room else []:
+            if len(chosen) >= room:
+                break
+            if (cand["subject_type"], cand["subject_id"]) in posted:
+                continue
+            if ch["network"] == "instagram" and not cand["image_url"]:
+                continue
+            chosen.append({**cand, "network": ch["network"], "key": _post_key(ch["site_id"], ch["network"], cand)})
+        out.append((ch, chosen))
+    return out
+
+
+def candidates(conn: sqlite3.Connection, *, now: datetime | None = None) -> list[dict]:
+    return [c for _, chosen in _channel_plan(conn, now or utc_now()) for c in chosen]
+
+
+def plan_posts(conn: sqlite3.Connection, *, actor: str, now: datetime | None = None,
+               messages: dict[str, str] | None = None) -> dict[str, Any]:
+    """Queue today's posts for every channel, up to the channel's daily limit; nothing is posted twice.
+    ``messages`` (from the Social Media agent's AI step) replace the rule-based wording per post key."""
+    now = now or utc_now()
+    messages = messages or {}
+    queued = 0
+    per_channel = []
+    for ch, chosen in _channel_plan(conn, now):
         added = 0
-        if room:
-            for cand in compose_for_site(conn, ch, today=today):
-                if added >= room:
-                    break
-                if ch["network"] == "instagram":
-                    if not cand["image_url"]:
-                        continue
-                    cand = {**cand, "message": f"{cand['message']}\n\nMere på {ch['domain']} (link i bio)"}
-                else:
-                    cand = {**cand, "message": cand["message"]}
-                cursor = conn.execute(
-                    "INSERT INTO social_posts(post_id, site_id, network, subject_type, subject_id, message, link, "
-                    "image_url, status, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?) "
-                    "ON CONFLICT DO NOTHING", (str(uuid.uuid4()), ch["site_id"], ch["network"], cand["subject_type"],
-                                               cand["subject_id"], cand["message"][:2000], cand["link"],
-                                               cand["image_url"], actor, iso(now)))
-                if cursor.rowcount:
-                    added += 1
-            conn.commit()
+        for cand in chosen:
+            message = messages.get(cand["key"]) or cand["message"]
+            if ch["network"] == "instagram":
+                message = f"{message}\n\nMere på {ch['domain']} (link i bio)"
+            cursor = conn.execute(
+                "INSERT INTO social_posts(post_id, site_id, network, subject_type, subject_id, message, link, "
+                "image_url, status, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?) "
+                "ON CONFLICT DO NOTHING", (str(uuid.uuid4()), ch["site_id"], ch["network"], cand["subject_type"],
+                                           cand["subject_id"], message[:2000], cand["link"], cand["image_url"],
+                                           actor, iso(now)))
+            added += cursor.rowcount
+        conn.commit()
         queued += added
         per_channel.append({"site": ch["domain"], "network": ch["network"], "queued": added, "live": bool(ch["live"])})
     return {"queued": queued, "channels": per_channel}

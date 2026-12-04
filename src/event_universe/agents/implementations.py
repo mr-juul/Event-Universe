@@ -82,6 +82,19 @@ class AgentContext:
     def decide(self, text: str) -> None:
         self.decisions.append(text)
 
+    def try_ai(self, task: str, data: dict, schema: dict) -> dict | None:
+        """AI when the owner switched it on for this agent and it is available; None means "use the rules". An
+        optional AI step never blocks the agent: budget, limits or a bad answer fall back to the rules."""
+        try:
+            if not self.use_ai:
+                return None
+            return self.ai(task, data, schema)
+        except (ProviderUnavailable, LimitReached, ProviderFailed) as exc:
+            if self.definition.execution == "ai_required":
+                raise
+            self.decide(f"AI ikke brugt ({str(exc)[:120]}); reglerne bruges")
+            return None
+
 
 # -- Event Research ------------------------------------------------------------------------------------------
 
@@ -283,9 +296,13 @@ def performers_from_title(title: str, category: str | None, venue: str | None = 
     return [p.strip() for p in parts if len(p.strip()) > 1][:4]
 
 
+EVENT_TEXT_SCHEMA = {"type": "object", "required": ["text"], "properties": {"text": {"type": "string"}}}
+
+
 def event_enrichment(ctx: AgentContext) -> dict:
     event_id = ctx.input["event_id"]
     event = ctx.tool("event.get", event_id=event_id)
+    text = _event_text(ctx, event)
     title = event.get("display_title") or event["canonical_title"]
     category, basis = infer_category(title, event.get("venue_name"))
     performers = performers_from_title(title, category, event.get("venue_name"))
@@ -315,7 +332,24 @@ def event_enrichment(ctx: AgentContext) -> dict:
                           reason=f"category inferred because the {basis}")
         proposals.append({"field": "category", "value": category, "created": result["created"]})
     ctx.output_refs.append(f"knowledge:event:{event_id}")
-    return {"event_id": event_id, "enrichment": enrichment, "proposals": proposals}
+    return {"event_id": event_id, "enrichment": enrichment, "proposals": proposals, "text": text}
+
+
+def _event_text(ctx: AgentContext, event: dict) -> str | None:
+    """With AI: a short, inviting Danish text for the event page, from the event's own data only."""
+    if not ctx.use_ai or event["event_status"] == "cancelled":
+        return None
+    facts = {k: event.get(k) for k in ("canonical_title", "display_title", "start_datetime", "end_datetime",
+                                        "time_precision", "venue_name", "city", "category", "organizer_name",
+                                        "description", "price_text")}
+    out = ctx.try_ai("Skriv 2-3 sætninger (højst 420 tegn) på dansk, der præsenterer eventet for en besøgende: hvad "
+                     "det er, hvornår og hvor. Brug KUN de givne oplysninger. Ingen opfundne detaljer, ingen priser "
+                     "medmindre de står i data, ingen superlativer om popularitet.", facts, EVENT_TEXT_SCHEMA)
+    if not out or not str(out.get("text", "")).strip():
+        return None
+    text = " ".join(str(out["text"]).split())[:600]
+    ctx.tool("event.write_text", event_id=event["event_id"], text=text, model=ctx.model or "")
+    return text
 
 
 # -- Editorial Director ------------------------------------------------------------------------------------------
@@ -573,11 +607,11 @@ def journalist(ctx: AgentContext) -> dict:
                 related.append(fact_bundle(other, research, venue))
             if len(related) == 3:
                 break
-    if ctx.use_ai:
-        output = ctx.ai("Write the draft as JSON. Cite fact ids (event_id:key) for every claim.",
+    output = ctx.try_ai("Write the draft as JSON. Cite fact ids (event_id:key) for every claim.",
                         {"content_type": content_type, "language": item["language"], "theme": opportunity["title"],
                          "facts": bundles, "related_events": related, "feedback": feedback,
                          "previous_headline": previous["headline"] if previous else None}, DRAFT_SCHEMA)
+    if output is not None:
         draft, generation = draft_from_ai(output, bundles + related), "ai"
     else:
         variant = 1 if duplicate else 0
@@ -667,10 +701,22 @@ def image_research(ctx: AgentContext) -> dict:
 
 # -- SEO / GEO -------------------------------------------------------------------------------------------------
 
+SEO_AI_SCHEMA = {"type": "object", "required": ["meta_title", "meta_description"],
+                 "properties": {"meta_title": {"type": "string"}, "meta_description": {"type": "string"}}}
+
+
 def _analysis_review(ctx: AgentContext, tool_name: str) -> dict:
     content_id = ctx.input["content_id"]
     draft = ctx.tool("content.get", content_id=content_id)["draft"]
     result = ctx.tool(tool_name, content_id=content_id)
+    if tool_name == "seo.analyze":
+        better = ctx.try_ai("Skriv en dansk SEO-titel (højst 60 tegn) og meta-beskrivelse (120-155 tegn) til "
+                            "artiklen. Kun fakta fra teksten; nævn hovedemnet tidligt.",
+                            {"headline": draft["headline"], "introduction": draft["introduction"],
+                             "primary_query": result["proposed"].get("primary_query")}, SEO_AI_SCHEMA)
+        if better and 10 <= len(better["meta_title"]) <= 70 and 70 <= len(better["meta_description"]) <= 170:
+            result["proposed"] = {**result["proposed"], "meta_title": better["meta_title"].strip(),
+                                  "meta_description": better["meta_description"].strip(), "generation": "ai"}
     feedback = [{"check": f["check"], "problem": f["detail"], "fix": f"Improve {f['check']}"}
                 for f in result["findings"] if f["severity"] == "major"]
     ctx.tool("review.record", content_id=content_id, revision=draft["revision"], verdict=result["verdict"],
@@ -713,12 +759,12 @@ def editor_in_chief(ctx: AgentContext) -> dict:
         verdict = "reject"
         feedback.append({"check": "relevance", "problem": "all events are cancelled or past", "fix": "none"})
     human_judgement = ""
-    if ctx.use_ai and verdict == "approve":
-        # AI review can only make the decision stricter; it can never approve over failed checks.
-        opinion = ctx.ai("Independently review this draft against the mandatory checks; list concrete problems. "
+    opinion = ctx.try_ai("Independently review this draft against the mandatory checks; list concrete problems. "
                          "Set needs_human_judgement only for matters a person must decide.",
                          {"draft": {k: draft[k] for k in ("headline", "introduction", "body", "claims")},
-                          "checks": checks}, EIC_AI_SCHEMA)
+                          "checks": checks}, EIC_AI_SCHEMA) if verdict == "approve" else None
+    if opinion is not None:
+        # AI review can only make the decision stricter; it can never approve over failed checks.
         human_judgement = str(opinion.get("needs_human_judgement") or "")
         if opinion["verdict"] != "approve":
             verdict = opinion["verdict"]
@@ -875,9 +921,25 @@ def image_rights_agent(ctx: AgentContext) -> dict:
     return {"summary": summary, "harvested": harvested, "decided": decided}
 
 
+POSTS_AI_SCHEMA = {"type": "object", "required": ["posts"], "properties": {"posts": {"type": "array", "items": {
+    "type": "object", "required": ["id", "message"], "properties": {"id": {"type": "string"},
+                                                                   "message": {"type": "string"}}}}}}
+
+
 def social_media_agent(ctx: AgentContext) -> dict:
     """Writes the day's posts for each connected Facebook page and Instagram account."""
-    result = ctx.tool("posts.plan")
+    messages = {}
+    candidates = ctx.tool("posts.candidates") if ctx.use_ai else []
+    if candidates:
+        out = ctx.try_ai("Omskriv hvert opslag til et kort, levende dansk SoMe-opslag (højst 400 tegn, gerne 1-2 "
+                         "relevante emojis, ingen hashtag-spam). Behold alle fakta præcis; tilføj ingen nye. Linket "
+                         "tilføjes automatisk.", {"posts": [{"id": c["key"], "network": c["network"],
+                                                             "text": c["message"]} for c in candidates[:20]]},
+                         POSTS_AI_SCHEMA)
+        known = {c["key"] for c in candidates}
+        messages = {p["id"]: p["message"].strip()[:1500] for p in (out or {}).get("posts", [])
+                    if p.get("id") in known and str(p.get("message", "")).strip()}
+    result = ctx.tool("posts.plan", messages=messages)
     live = sum(1 for c in result["channels"] if c["live"])
     summary = (f"{result['queued']} opslag klar til {len(result['channels'])} kanal(er)"
                + (f", {live} live" if result["channels"] else "; ingen kanaler forbundet"))

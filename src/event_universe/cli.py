@@ -772,6 +772,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     conn = connect(settings.database_path)
+    from . import ai_setup
+    ai_setup.apply_env(settings.backup_dir)
     try:
         applied = _prepare(args, conn, settings)
         output = _platform(args, conn, settings)

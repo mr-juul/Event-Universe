@@ -144,7 +144,8 @@ class Orchestrator:
                  "completed" if skip else "running", priority, trigger, json.dumps({"skipped": skip} if skip else {}),
                  now_s, now_s, now_s if skip else None))
             if not skip:
-                for step, task_type, agent_id, deps, description in PLANS[workflow_type]:
+                from ..workflow_config import plan_for
+                for step, task_type, agent_id, deps, description in plan_for(self.conn, workflow_type):
                     self._add_task(workflow_id, step, task_type, agent_id, deps, description, inputs.get(step, {}),
                                    priority, now_dt)
             audit.record(self.conn, "orchestrator", "workflow.skipped" if skip else "workflow.started", "workflow",
@@ -748,12 +749,15 @@ class Orchestrator:
         placement, duplicates and image rights must not wait for hours."""
         now_dt = now or self.clock()
         started = []
-        periodic = PERIODIC + (AUTOPILOT if int(self.settings.get("autopilot")) else ())
-        for workflow_type, subject_type, subject, hours in periodic:
-            if self.conn.execute("SELECT 1 FROM workflows WHERE workflow_type = ? AND status IN ('running', "
-                                 "'waiting')", (workflow_type,)).fetchone():
+        from ..workflow_config import periodic as configured
+        periodic = configured(self.conn, PERIODIC + (AUTOPILOT if int(self.settings.get("autopilot")) else ()))
+        for workflow_type, subject_type, subject, hours, enabled in periodic:
+            if not enabled or self.conn.execute(
+                    "SELECT 1 FROM workflows WHERE workflow_type = ? AND status IN ('running', 'waiting')",
+                    (workflow_type,)).fetchone():
                 continue
-            bucket = f"{now_dt.date().isoformat()}T{now_dt.hour // hours * hours:02d}"
+            bucket = (f"{now_dt.date().isoformat()}T{now_dt.hour // hours * hours:02d}" if hours <= 24 else
+                      f"h{int(now_dt.timestamp() // 3600) // hours}")
             workflow_id, created = self.start_workflow(workflow_type, subject_type, subject, subject_hash=bucket,
                                                        trigger="periodic", priority=90, now=now_dt)
             if created:

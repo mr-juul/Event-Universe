@@ -90,6 +90,16 @@ Shadow Mode gælder fortsat agenternes eksterne handlinger; et site, der er sat 
 - **Danmarkskort:** *Geography* viser et rigtigt kort over Danmark (indbygget, ingen eksterne kald) med sites,
   radius, events og byer. Træk i centrum eller kanten for at ændre et sites dækning.
 
+## AI og orkestrering
+
+- **AI til agenterne** (Platform → AI til agenterne): vælg OpenAI (indsæt din API-nøgle) eller GitHub Copilot CLI
+  (`winget install GitHub.Copilot`, kør `copilot` og `/login`), sæt budget, og slå AI til/fra pr. agent: journalist,
+  chefredaktør, eventtekster, SoMe-opslag og SEO. Nøglen gemmes i `~/.event-universe/.ai.json`, aldrig i databasen.
+  Er AI utilgængelig eller budgettet brugt, bruger agenterne reglerne – sitene stopper aldrig.
+- **Orkestrering:** træk boksene rundt (gemmes), zoom med scroll eller knapperne, klik på en agent for at se hvem der
+  arbejder lige nu. Under *Arbejdsgange* vælger du, hvilke trin der venter på hvilke (trin med samme ventetid kører
+  samtidigt), hvor ofte de faste kørsler kører, og hvor mange agenter der må arbejde samtidigt.
+
 ## Autopilot – sitene kører uden et menneske
 
 Installationen slår **autopilot** til (kan slås fra under *Orkestrering*). Så træffer agenterne selv de beslutninger,

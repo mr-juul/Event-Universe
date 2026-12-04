@@ -35,6 +35,7 @@ PERMISSIONS = {
                      "press images only when the owner has allowed it)",
     "posts.write": "queue social posts for the owner's connected channels (sending is done by the scheduler, only "
                    "for channels the owner has switched live)",
+    "events.describe": "write the short text shown on an event's page (never changes the event's data)",
 }
 
 # Capabilities that no agent definition may ever hold in Phase 3.
@@ -99,4 +100,6 @@ TOOL_PERMISSIONS = {
     "images.harvest": "images.decide",
     "images.decide": "images.decide",
     "posts.plan": "posts.write",
+    "posts.candidates": "posts.write",
+    "event.write_text": "events.describe",
 }

@@ -160,10 +160,30 @@ class ProviderRegistry:
             audit.record(self.conn, actor, "provider.route", "provider_route", role, {"profile": profile_id},
                          self.clock())
 
+    def engine(self) -> ProviderProfile | None:
+        """The AI engine the owner chose: the active model profile (OpenAI before Copilot), or None."""
+        active = [x for x in self.profiles() if x.active and x.kind in ("openai-api", "copilot-cli")]
+        return sorted(active, key=lambda x: x.kind != "openai-api")[0] if active else None
+
+    def agent_choice(self, agent_id: str) -> bool | None:
+        try:
+            row = self.conn.execute("SELECT use_ai FROM agent_ai_settings WHERE agent_id = ?", (agent_id,)).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        return None if row is None else bool(row[0])
+
     def resolve(self, agent_id: str) -> tuple[ProviderProfile, str]:
         """(profile actually used, explanation). Falls back to deterministic unless the routed profile is usable."""
         role = ROLE_OF_AGENT.get(agent_id, "operations")
-        routed = self.profile(self.routes().get(role, "deterministic"))
+        choice = self.agent_choice(agent_id)
+        if choice is False:
+            return self.profile("deterministic"), f"{agent_id}: AI slået fra for agenten"
+        if choice is True:
+            routed = self.engine()
+            if routed is None:
+                return self.profile("deterministic"), f"{agent_id}: ingen AI-motor er slået til"
+        else:
+            routed = self.profile(self.routes().get(role, "deterministic"))
         if routed.kind == "none":
             return routed, f"role {role}: deterministic"
         approved = {x.strip() for x in self.env.get("EVENT_UNIVERSE_AI_APPROVED", "").split(",") if x.strip()}

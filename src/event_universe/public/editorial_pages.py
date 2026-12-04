@@ -360,10 +360,13 @@ def event(eng, conn, ctx, event_id: str, slug: str | None, today: date, preview:
     crumbs.append((ev["title"], ""))
     hero = ed.event_hero(ev, layout="stage", city=city, crumbs=crumbs, official=True, link=False, kicker="")
     paragraphs = [p.strip() for p in (ev.get("description") or "").split("\n") if p.strip()]
-    if not paragraphs:
-        paragraphs = [_short_text(ev, city)]
-    elif len(paragraphs[0]) <= 220:  # the hero already shows a first paragraph this short in full
+    written = conn.execute("SELECT text FROM event_texts WHERE event_id = ?", (ev["id"],)).fetchone()
+    if paragraphs and len(paragraphs[0]) <= 220:  # the hero already shows a first paragraph this short in full
         paragraphs = paragraphs[1:]
+    if written:  # the Event Enrichment agent's text (AI, from the event's own data) leads the page
+        paragraphs = [written[0]] + paragraphs
+    elif not (ev.get("description") or "").strip():
+        paragraphs = [_short_text(ev, city)]
     status = (ed.empty_state("Arrangementet er aflyst", "Arrangøren har aflyst. Tjek arrangørens side for "
                              "refusion og nye datoer.") if ev.get("cancelled") else "")
     body = status + (ed.intro(paragraphs[0], dropcap=True) if paragraphs else "")

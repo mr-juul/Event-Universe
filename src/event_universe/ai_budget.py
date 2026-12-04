@@ -254,6 +254,29 @@ def reconcile(conn: sqlite3.Connection, request_id: str, *, actual_usd: float, n
                      {"actual_usd": actual_usd, "note": note.strip()[:200]}, clock())
 
 
+def set_limit(conn: sqlite3.Connection, key: str, value_usd: float, *, actor: str,
+              clock: Callable[[], datetime] = utc_now) -> None:
+    """The owner's budget in the Control Center (raise or lower). Ceilings can never be removed."""
+    if key not in LIMIT_KEYS:
+        raise BudgetError(f"unknown budget key {key!r}")
+    if not math.isfinite(value_usd) or not 0 <= value_usd <= 10_000:
+        raise BudgetError("a ceiling must be an amount between 0 and 10000 USD")
+    current = limits(conn)[key]
+    with transaction(conn):
+        conn.execute("UPDATE ai_budget_limits SET value_usd = ?, updated_by = ?, updated_at = ? WHERE key = ?",
+                     (value_usd, actor, iso(clock()), key))
+        audit.record(conn, actor, "ai.budget.set", "ai_budget", key, {"from": current, "to": value_usd}, clock())
+
+
+def authorize_agents(conn: sqlite3.Connection, granted: bool, *, actor: str,
+                     clock: Callable[[], datetime] = utc_now) -> None:
+    with transaction(conn):
+        conn.execute("UPDATE ai_authorizations SET granted = ?, note = ? WHERE key = 'agent_calls'",
+                     (int(granted), f"set by {actor}"))
+        audit.record(conn, actor, "ai.agents_authorized" if granted else "ai.agents_revoked", "ai_budget",
+                     "agent_calls", {}, clock())
+
+
 def lower_limit(conn: sqlite3.Connection, key: str, value_usd: float, *, actor: str,
                 clock: Callable[[], datetime] = utc_now) -> None:
     """Ceilings may only go down. Raising one requires a reviewed migration (and the owner's written approval)."""
