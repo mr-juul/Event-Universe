@@ -1,5 +1,6 @@
 """Publishes a site's domain through Cloudflare: a proxied DNS CNAME to the Tunnel and a public-hostname rule in the
-Tunnel's ingress that sends the domain to the public website server. The Control Center hostname is never touched.
+Tunnel's ingress that sends the domain to the public website server. The Control Center gets its own hostname only
+through ``publish_control_center``, and only behind Cloudflare Access.
 
 Credentials are read from environment variables at the moment of use and are never stored, logged or returned.
 Every call is idempotent, so a repeated activation changes nothing that is already correct."""
@@ -22,6 +23,10 @@ PUBLIC_SERVICE = "http://127.0.0.1:8800"
 ENV_TOKEN, ENV_ACCOUNT, ENV_TUNNEL = ("EVENT_UNIVERSE_CF_API_TOKEN", "EVENT_UNIVERSE_CF_ACCOUNT_ID",
                                       "EVENT_UNIVERSE_CF_TUNNEL_ID")
 TUNNEL_NAME = "event-universe"
+# Remote access to the Control Center: its own hostname through the same tunnel, behind Cloudflare Access.
+ENV_ADMIN = "EVENT_UNIVERSE_ADMIN_HOST"
+CONTROL_CENTER_SERVICE = "http://127.0.0.1:8765"
+ACCESS_APP_NAME = "Event Universe Control Center"
 CONNECTOR_URL = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
 _SCRIPT_PREFIX = "event-universe-cloudflared-"
 
@@ -54,8 +59,8 @@ def current_values(env: Mapping[str, str] | None = None, backup_dir: Path | None
 
 
 def save_values(backup_dir: Path | None = None, **values: str | None) -> Path:
-    """Merge values (token, account_id, tunnel_id) into the settings file; None keeps, "" removes a value."""
-    names = {"token": ENV_TOKEN, "account_id": ENV_ACCOUNT, "tunnel_id": ENV_TUNNEL}
+    """Merge values (token, account_id, tunnel_id, admin_host) into the settings file; None keeps, "" removes."""
+    names = {"token": ENV_TOKEN, "account_id": ENV_ACCOUNT, "tunnel_id": ENV_TUNNEL, "admin_host": ENV_ADMIN}
     path = settings_file(backup_dir)
     data = _load_dotenv(path)
     for key, value in values.items():
@@ -173,9 +178,10 @@ class CloudflareClient:
         self.call("PUT", f"/zones/{zone_id}/dns_records/{record['id']}", body)
         return "rettet" + moved
 
-    def ensure_ingress(self, hostnames: list[str], backup_dir: Path | None = None) -> str:
+    def ensure_ingress(self, hostnames: list[str], backup_dir: Path | None = None, service: str | None = None) -> str:
         """Adds one rule per hostname before the catch-all. Existing rules (for example the Control Center) are kept
         as they are; a hostname that already points somewhere else is reported instead of overwritten."""
+        service = service or self.config.public_service
         path = f"/accounts/{self.config.account_id}/cfd_tunnel/{self.config.tunnel_id}/configurations"
         current = self.call("GET", path) or {}
         config = dict(current.get("config") or {})
@@ -186,10 +192,10 @@ class CloudflareClient:
         for host in hostnames:
             existing = [rule for rule in rules if rule["hostname"] == host]
             if existing:
-                if existing[0].get("service") != self.config.public_service:
+                if existing[0].get("service") != service:
                     raise HostingError(f"{host} er allerede sat op i Tunnel med en anden service og er ikke ændret.")
                 continue
-            rules.append({"hostname": host, "service": self.config.public_service})
+            rules.append({"hostname": host, "service": service})
             changed = True
         if not changed:
             return "uændret"
@@ -198,6 +204,72 @@ class CloudflareClient:
         config["ingress"] = rules + [catch_all]
         self.call("PUT", path, {"config": config})
         return "tilføjet"
+
+
+    def ensure_access(self, hostname: str, emails: list[str]) -> str:
+        """A Cloudflare Access application in front of ``hostname`` that lets only the given e-mail addresses in
+        (one-time code by e-mail). Existing applications are kept; the owner's addresses are added to them."""
+        base = f"/accounts/{self.config.account_id}/access/apps"
+        apps = self.call("GET", base) or []
+        app = next((a for a in apps if str(a.get("domain", "")).split("/")[0] == hostname), None)
+        include = [{"email": {"email": e}} for e in emails]
+        if app is None:
+            app = self.call("POST", base, {"name": ACCESS_APP_NAME, "domain": hostname, "type": "self_hosted",
+                                           "session_duration": "24h", "app_launcher_visible": False})
+            state = "oprettet"
+        else:
+            state = "fandtes"
+        policies = self.call("GET", f"{base}/{app['id']}/policies") or []
+        allow = [p for p in policies if p.get("decision") == "allow"]
+        if not allow:
+            self.call("POST", f"{base}/{app['id']}/policies", {"name": "Ejeren", "decision": "allow",
+                                                                "include": include, "precedence": 1})
+            return f"{state}, kun {', '.join(emails)} har adgang"
+        return f"{state} (adgangsreglerne i Cloudflare er bevaret)"
+
+    def access_protects(self, hostname: str) -> bool:
+        apps = self.call("GET", f"/accounts/{self.config.account_id}/access/apps") or []
+        app = next((a for a in apps if str(a.get("domain", "")).split("/")[0] == hostname), None)
+        if app is None:
+            return False
+        policies = self.call("GET", f"/accounts/{self.config.account_id}/access/apps/{app['id']}/policies") or []
+        return any(p.get("decision") == "allow" and p.get("include") for p in policies)
+
+
+def admin_host(env: Mapping[str, str] | None = None, backup_dir: Path | None = None) -> str:
+    env = os.environ if env is None else env
+    return (env.get(ENV_ADMIN) or _load_dotenv(settings_file(backup_dir)).get(ENV_ADMIN) or "").strip()
+
+
+EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[a-z]{2,}$", re.IGNORECASE)
+HOSTNAME = re.compile(r"^(?=.{4,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$")
+
+
+def publish_control_center(hostname: str, emails: list[str], config: CloudflareConfig, *,
+                           backup_dir: Path | None = None, transport: Transport | None = None) -> list[str]:
+    """Makes the Control Center reachable at ``hostname`` (e.g. admin.eventcph.dk). Cloudflare Access is set up and
+    verified first; only then do the tunnel rule and the DNS name follow, so the page is never public."""
+    hostname = hostname.strip().lower().rstrip(".")
+    emails = [e.strip().lower() for e in emails if e.strip()]
+    if not HOSTNAME.match(hostname) or hostname.count(".") < 2:
+        raise HostingError("Skriv et underdomæne af et af dine domæner, fx admin.eventcph.dk.")
+    if not emails or not all(EMAIL.match(e) for e in emails):
+        raise HostingError("Skriv den e-mailadresse, der må logge ind (flere adskilles med komma).")
+    client = CloudflareClient(config, transport)
+    zone = client.zone_id(hostname)
+    try:
+        lines = [f"Cloudflare Access: {client.ensure_access(hostname, emails)}"]
+    except HostingError as exc:
+        raise HostingError(f"Adgangsbeskyttelsen kunne ikke oprettes ({exc}). API-tokenet skal også have "
+                           "rettigheden ‘Access: Apps and Policies – Edit’, og Zero Trust skal være slået til én gang "
+                           "(one.dash.cloudflare.com → vælg et teamnavn og gratis-planen). Intet er gjort offentligt."
+                           ) from None
+    if not client.access_protects(hostname):
+        raise HostingError("Cloudflare Access beskytter ikke adressen endnu; intet er gjort offentligt.")
+    lines.append(f"Tunnel-regel: {client.ensure_ingress([hostname], backup_dir, service=CONTROL_CENTER_SERVICE)}")
+    lines.append(f"DNS {hostname}: {client.ensure_cname(zone, hostname, backup_dir=backup_dir)}")
+    save_values(backup_dir, admin_host=hostname)
+    return lines
 
 
 def _backup(backup_dir: Path, config: dict) -> None:

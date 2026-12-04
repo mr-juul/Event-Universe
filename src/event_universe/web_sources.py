@@ -209,7 +209,12 @@ def candidates(conn: sqlite3.Connection, *, today: date, limit: int = 6,
     skip = known_hosts(conn)
     retry_before = iso(datetime.combine(today - timedelta(days=RETRY_PROBE_DAYS), datetime.min.time(),
                                         tzinfo=timezone.utc))
-    skip |= {r[0] for r in conn.execute("SELECT host FROM source_probes WHERE probed_at >= ?", (retry_before,))}
+    # A probe made before a site was added or moved judged the website against the old areas: try it again.
+    area_changed = max((r[0] for r in conn.execute(
+        "SELECT MAX(created_at) FROM sites WHERE active = 1 UNION ALL SELECT MAX(changed_at) FROM site_changes")
+        if r[0]), default="")
+    skip |= {r[0] for r in conn.execute("SELECT host FROM source_probes WHERE probed_at >= ? AND (probed_at >= ? OR "
+                                        "result = 'added')", (retry_before, area_changed))}
     found: dict[str, dict] = {}
     rows = conn.execute(
         "SELECT official_event_url AS url, organizer_name, city FROM events WHERE start_date >= ? AND "
@@ -223,15 +228,31 @@ def candidates(conn: sqlite3.Connection, *, today: date, limit: int = 6,
                                        "events": 0, "via": "arrangør til kendte events"})
         item["events"] += 1
     ranked = sorted(found.values(), key=lambda c: -c["events"])
+    seeds: list[dict[str, Any]] = []
     if seeds_path.exists():
         for seed in json.loads(seeds_path.read_text(encoding="utf-8")).get("sources", []):
             host = host_of(seed.get("url"))
             if host and host not in skip and host not in found:
-                ranked.append({"host": host, "name": seed.get("name") or host, "city": seed.get("city"),
+                found[host] = {"host": host, "name": seed.get("name") or host, "city": seed.get("city"),
                                "events": 0, "via": "startliste over danske spillesteder og kulturhuse",
-                               "kind": seed.get("kind", "venue"), "start": seed.get("url")})
-                found[host] = ranked[-1]
-    return ranked[:limit]
+                               "kind": seed.get("kind", "venue"), "start": seed.get("url")}
+                seeds.append(found[host])
+    # Half the probes go to the seed list, places near the site with the fewest events first, so a new site
+    # (another city) gets sources even while the organisers of an established site keep the scout busy.
+    from .placement import _sites_for_point
+    sites = list(conn.execute("SELECT * FROM sites WHERE active = 1"))
+    counts = {r[0]: r[1] for r in conn.execute(
+        "SELECT l.site_id, COUNT(*) FROM event_site_links l JOIN events e ON e.event_id = l.event_id WHERE l.active = 1 "
+        "AND e.start_date >= ? GROUP BY l.site_id", (today.isoformat(),))}
+
+    def need(seed: dict) -> int:
+        town = geography.find_town(seed.get("city"))
+        covering = _sites_for_point(sites, town["lat"], town["lon"]) if town else []
+        return min((counts.get(site_id, 0) for site_id, _ in covering), default=10 ** 9)
+
+    seeds.sort(key=need)
+    take = min(len(seeds), max(limit // 2, limit - len(ranked)))
+    return ranked[:limit - take] + seeds[:take]
 
 
 def remember_probe(conn: sqlite3.Connection, host: str, result: str, detail: str, now: datetime) -> None:

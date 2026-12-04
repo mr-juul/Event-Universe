@@ -231,7 +231,8 @@ def _login_html(error: str = "", username: str = "", next_url: str = "/", token:
 
 
 def _cookie(req: Request, value: str) -> tuple[str, str]:
-    secure = "; Secure" if req.services.settings.cookie_secure else ""
+    remote = bool(req.headers.get("cf-connecting-ip"))  # reached through the Cloudflare tunnel (always https)
+    secure = "; Secure" if req.services.settings.cookie_secure or remote else ""
     return ("Set-Cookie", f"{value}; HttpOnly; SameSite=Strict{secure}")
 
 
@@ -331,7 +332,16 @@ def create_app(settings: Settings, *, project_root: Path, clock: Callable[[], da
     def app(environ: dict, start_response: Callable):
         try:
             req = parse_request(environ)
-            if settings.trust_proxy and is_loopback(req.remote_addr):
+            tunnel_ip = req.headers.get("cf-connecting-ip", "").strip()
+            if tunnel_ip and is_loopback(req.remote_addr):
+                # Through the Cloudflare tunnel (cloudflared connects from this PC). Remote use is only allowed
+                # behind Cloudflare Access, which signs every request it lets through; without that header the
+                # address is not protected (Access removed or misconfigured) and nothing is served.
+                if not req.headers.get("cf-access-jwt-assertion"):
+                    raise HTTPError(403, "Control Center er kun tilgængeligt udefra bag Cloudflare Access. Opsæt det "
+                                         "under Hosting → Control Center online.")
+                req.remote_addr = tunnel_ip[:64]
+            elif settings.trust_proxy and is_loopback(req.remote_addr):
                 # Only the local reverse proxy is trusted; it appends the real client as the last entry.
                 forwarded = req.headers.get("x-forwarded-for", "").split(",")[-1].strip()
                 if forwarded:

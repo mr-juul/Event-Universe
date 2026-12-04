@@ -283,7 +283,8 @@ def settings_system(req: Request) -> Response:
          ui.badge("disabled", "bad") if u["disabled"] else ui.badge("active"), ui.fmt_time(u["last_login_at"])]
         for u in users), empty_text="Only administrators can see users")
     security = ui.kv([
-        ("Binding", "loopback only (127.0.0.1); remote access is refused at startup"),
+        ("Binding", "loopback only (127.0.0.1); remote use only through the Cloudflare tunnel behind Cloudflare "
+                    "Access (requests without an Access signature are refused)"),
         ("Passwords", "PBKDF2-SHA256, 390 000 iterations, per-user salt; at least 12 characters"),
         ("Sessions", "server-side, HttpOnly + SameSite=Strict cookie; 8 h idle, 7 days maximum"),
         ("CSRF", "per-session token on every form, plus an Origin check"),
@@ -311,8 +312,8 @@ _TOKEN_STEPS = (
     + " (log ind, eller opret en gratis konto).",
     "Klik <strong>Create Token</strong> og vælg <strong>Create Custom Token → Get started</strong>.",
     "Token name: <code>Event Universe</code>.",
-    "Permissions – tilføj tre linjer: <code>Account · Cloudflare Tunnel · Edit</code>, <code>Zone · DNS · Edit</code> "
-    "og <code>Zone · Zone · Read</code>.",
+    "Permissions – tilføj fire linjer: <code>Account · Cloudflare Tunnel · Edit</code>, <code>Zone · DNS · Edit</code>, "
+    "<code>Zone · Zone · Read</code> og (til Control Center online) <code>Account · Access: Apps and Policies · Edit</code>.",
     "Account Resources: <code>Include · din konto</code>. Zone Resources: <code>Include · All zones from an account · "
     "din konto</code>.",
     "Klik <strong>Continue to summary → Create Token</strong>, kopiér nøglen og indsæt den herunder.",
@@ -457,15 +458,55 @@ def _cloudflare_wizard(req: Request, values: dict[str, str]) -> str:
             step4 += ui.kv([(z["name"], "Nameservers: " + h(", ".join(z["name_servers"]) or "se Cloudflare"))
                             for z in pending])
         step4 += ('<p class="small muted">Websites er kun online, mens Event Universe kører på denne PC (genvejen på '
-                  "skrivebordet), og PC'en er tændt. Control Center bliver aldrig gjort offentligt.</p>")
+                  "skrivebordet), og PC'en er tændt.</p>")
     out += _wizard_step(4, "Domæner og websites", "done" if active and healthy else ("todo" if tunnel else "wait"),
                         step4)
+    out += _remote_step(req, s, form, healthy, active)
     if any(values.values()):
         out += '<div class="section-gap">' + form("forget", ui.button("Nulstil Cloudflare-opsætning",
                                                                      icon_name="refresh"),
                                                   confirm="Glem API-nøgle, konto og tunnel på denne PC? Intet ændres "
                                                           "i Cloudflare.") + "</div>"
     return out
+
+
+def _remote_step(req: Request, s, form, healthy: bool, zones: list[dict]) -> str:
+    """Step 5: the Control Center at its own address (e.g. admin.eventcph.dk), behind Cloudflare Access."""
+    from .. import hosting
+    current = hosting.admin_host(s.env, s.settings.backup_dir)
+    if current:
+        body = (f'<p>Control Center kan bruges overalt på <a href="https://{h(current)}/" target="_blank" '
+                f'rel="noopener">https://{h(current)}/</a>. Cloudflare beder først om din e-mail og sender en '
+                "engangskode; derefter logger du ind i Control Center som normalt.</p>"
+                '<p class="small muted">Adgangen styres i Cloudflare under Zero Trust → Access → Applications '
+                f'(‘{h(hosting.ACCESS_APP_NAME)}’). Control Center er kun online, mens denne PC er tændt og Event '
+                "Universe kører.</p>")
+        return _wizard_step(5, "Control Center online (valgfrit)", "done", body)
+    guess = f"admin.{zones[0]['name']}" if zones else ""
+    owner = s.conn.execute("SELECT email FROM web_users WHERE role = 'admin' AND email LIKE '%@%' LIMIT 1").fetchone() \
+        if _has_column(s.conn, "web_users", "email") else None
+    body = ("<p>Brug Control Center fra telefon, arbejde eller ferie. Det får sin egen adresse gennem den samme "
+            "tunnel, og <strong>Cloudflare Access</strong> står foran: kun din e-mail kommer ind (engangskode pr. "
+            "e-mail), før Control Centers eget login overhovedet vises. Ingen porte åbnes i routeren.</p>"
+            '<ol class="list small"><li>Første gang: åbn ' + ui.ext_link("https://one.dash.cloudflare.com/",
+                                                                          "Cloudflare Zero Trust")
+            + ", vælg et teamnavn og <strong>Free</strong>-planen (gratis op til 50 brugere; Cloudflare kan bede "
+            "om et betalingskort, men trækker intet).</li>"
+            "<li>Giv API-nøglen én rettighed mere: " + ui.ext_link("https://dash.cloudflare.com/profile/api-tokens",
+                                                                 "API Tokens")
+            + " → <em>Event Universe</em> → <strong>Edit</strong> → tilføj <code>Account · Access: Apps and Policies "
+            "· Edit</code> → Continue → Update token. Nøglen er den samme, så du skal ikke indsætte den igen.</li>"
+            "<li>Skriv adressen og din e-mail herunder og klik på knappen.</li></ol>"
+            + form("remote", ui.field("admin_host", "Adresse til Control Center", value=guess, required=True,
+                                      help_text="Et underdomæne af et af dine domæner, fx admin.eventcph.dk")
+                   + ui.field("emails", "E-mail der må logge ind", value=(owner[0] if owner else ""), required=True,
+                              help_text="Flere adskilles med komma")
+                   + ui.button("Gør Control Center tilgængeligt", kind="primary", icon_name="globe")))
+    return _wizard_step(5, "Control Center online (valgfrit)", "todo" if healthy and zones else "wait", body)
+
+
+def _has_column(conn, table: str, column: str) -> bool:
+    return any(r[1] == column for r in conn.execute(f"PRAGMA table_info({table})"))
 
 
 def settings_hosting(req: Request) -> Response:
@@ -554,6 +595,14 @@ def _hosting_post(req: Request) -> Response:
             hosting.install_connector(setup.tunnel_token(account_id, values["tunnel_id"]))
             return ("Windows beder nu om administrator-tilladelse i et nyt vindue. Når vinduet skriver OK, klik "
                     "‘Tjek igen’.")
+        if step == "remote":
+            config = hosting.CloudflareConfig.from_env(s.env, backup_dir)
+            if config is None:
+                raise ValueError("Gør trin 1-3 færdige først.")
+            emails = [e for e in req.field("emails", limit=500).replace(";", ",").split(",")]
+            lines = hosting.publish_control_center(req.field("admin_host", limit=253), emails, config,
+                                                   backup_dir=backup_dir)
+            return "Control Center er online bag Cloudflare Access. " + " · ".join(lines)
         raise ValueError("Ukendt trin.")
 
     return act("/settings/hosting", run)

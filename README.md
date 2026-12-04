@@ -52,8 +52,17 @@ Luk det sorte vindue for at stoppe systemet. Alt kører kun på din egen maskine
 3. **Forbind denne PC** – én knap installerer Cloudflares `cloudflared` som Windows-tjeneste (Windows beder om
    administrator-tilladelse).
 4. **Domæner** – viser hvert sites domæne, og om det er klar i Cloudflare; ét klik opretter DNS og tunnel-regel.
+5. **Control Center online (valgfrit)** – Control Center får sin egen adresse, fx `admin.eventcph.dk`, gennem samme
+   tunnel. **Cloudflare Access** står foran og sender en engangskode til din e-mail, før Control Centers eget login
+   vises. Access oprettes og kontrolleres, før adressen bliver tilgængelig. Control Center afviser alle
+   forespørgsler fra tunnelen, der ikke er gået gennem Access. Det kræver Zero Trust slået til én gang (gratis plan)
+   og rettigheden `Account · Access: Apps and Policies · Edit` på API-nøglen.
 
-Websites er kun online, mens Event Universe kører, og PC'en er tændt. Control Center gøres aldrig offentligt.
+Websites og Control Center er kun online, mens Event Universe kører, og PC'en er tændt.
+
+Et nyt site i en anden by får events, når Kilde-spejderen finder kilder dér. Spejderen prøver steder tæt på det
+site, der har færrest events, først, og prøver websites igen, når et site er tilføjet eller flyttet. Du kan også
+selv tilføje en kilde under *Webkilder*.
 
 ## EventCPH (eller et andet site) live – guiden "Gå live"
 
