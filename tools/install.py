@@ -113,7 +113,7 @@ def download_newest(argv: list[str]) -> int | None:
         print()
         return None
     print(f"  OK: opdateret til {commit['sha'][:7]} ({result['files']} filer)")
-    print()
+    print(flush=True)
     return subprocess.call([sys.executable, str(ROOT / "tools" / "install.py"), *argv, "--no-download"], cwd=ROOT)
 
 
