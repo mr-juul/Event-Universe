@@ -210,6 +210,182 @@ def _timeline(conn, now, hours: int = 6) -> tuple[str, int]:
     return svg + legend, peak
 
 
+# -- live flow graph (in the style of Agent Flow / Claude Code orchestration views) -----------------------------------
+
+# (node id, title, subtitle, agents, column, row)
+FLOW_NODES = (
+    ("scout", "Kilde-spejder", "finder nye kilder", ("source-scout",), 0, 0),
+    ("sources", "Kilder", "henter events", (), 0, 1),
+    ("watch", "Kilde-vagt", "holder kilder sunde", ("source-watch",), 0, 2),
+    ("geo", "Geografi", "placerer på sites", ("geo-distribution",), 1, 0.5),
+    ("steward", "Dataforvalter", "dubletter og rettelser", ("data-steward",), 1, 1.7),
+    ("research", "Research", "tjekker fakta", ("event-research", "event-enrichment"), 2, 1),
+    ("director", "Redaktionschef", "vælger historier", ("trend-intelligence", "editorial-director"), 3, 1),
+    ("journalist", "Journalist", "skriver artikler", ("journalist",), 4, 0),
+    ("seo", "SEO · GEO", "søgning og AI-svar", ("seo", "geo"), 4, 1),
+    ("images", "Billeder", "finder og godkender", ("image-research", "image-rights"), 4, 2),
+    ("chief", "Chefredaktør", "godkender", ("editor-in-chief",), 5, 1),
+    ("sites", "Sites", "viser det", (), 6, 0.5),
+    ("social", "SoMe", "Facebook og Instagram", ("social-media",), 6, 1.7),
+)
+FLOW_EDGES = (("scout", "sources"), ("watch", "sources"), ("sources", "geo"), ("sources", "steward"),
+              ("geo", "research"), ("steward", "research"), ("research", "director"), ("director", "journalist"),
+              ("journalist", "seo"), ("journalist", "images"), ("journalist", "chief"), ("seo", "chief"),
+              ("images", "chief"), ("chief", "sites"), ("chief", "social"), ("sites", "social"))
+_COL, _ROW, _NW, _NH, _X0, _Y0 = 196, 96, 168, 68, 24, 132
+IDLE = '<tspan class="af-b-idle">hviler</tspan>'
+
+
+def _pos(node: tuple) -> tuple[float, float]:
+    return _X0 + node[4] * _COL, _Y0 + node[5] * _ROW
+
+
+def _curve(a: tuple, b: tuple) -> str:
+    (ax, ay), (bx, by) = _pos(a), _pos(b)
+    if a[4] == b[4]:  # same column: vertical
+        down = by > ay
+        x = ax + _NW / 2
+        y0, y1 = (ay + _NH, by) if down else (ay, by + _NH)
+        mid = (y0 + y1) / 2
+        return f"M{x:.0f} {y0:.0f} C{x:.0f} {mid:.0f} {x:.0f} {mid:.0f} {x:.0f} {y1:.0f}"
+    x0, y0, x1, y1 = ax + _NW, ay + _NH / 2, bx, by + _NH / 2
+    bend = max(40, (x1 - x0) / 2)
+    return f"M{x0:.0f} {y0:.0f} C{x0 + bend:.0f} {y0:.0f} {x1 - bend:.0f} {y1:.0f} {x1:.0f} {y1:.0f}"
+
+
+def _flow_numbers(conn, st: dict, since: str, today: str, opens: dict) -> dict[str, tuple[int, str]]:
+    content = st["content"]
+    opp = st["opportunities"]
+    research = st["research"]
+    web = {r[0]: r[1] for r in conn.execute("SELECT status, COUNT(*) FROM web_sources GROUP BY status")}
+    posts = conn.execute("SELECT COUNT(*) FROM social_posts WHERE status = 'posted' AND posted_at >= ?",
+                         (since,)).fetchone()[0]
+    return {
+        "scout": (web.get("active", 0), "webkilder"), "sources": (st["upcoming"], "kommende events"),
+        "watch": (web.get("paused", 0), "på pause"), "geo": (st["placed"], "på et site"),
+        "steward": (_merged(conn, since), "dubletter i dag"),
+        "research": (research.get("verified", 0) + research.get("partially_verified", 0), "bekræftet"),
+        "director": (opp.get("selected", 0) + opp.get("in_production", 0) + opp.get("produced", 0), "historier"),
+        "journalist": (sum(content.get(k, 0) for k in ("drafting", "in_review", "revision_requested")), "i gang"),
+        "seo": (content.get("approved", 0), "optimeret"), "images": (_usable_images(conn, today), "billeder"),
+        "chief": (st["agent_written"], "godkendt"),
+        "sites": (sum(x["events"] for x in st["sites"] if x["active"]), "events vist"),
+        "social": (posts, "opslag i dag"),
+    }
+
+
+def _flow(conn, st: dict, since: str, today: str, opens: dict) -> str:
+    running = {r[0]: r[1] for r in conn.execute("SELECT agent_id, COUNT(*) FROM agent_tasks WHERE status IN "
+                                                "('assigned', 'running') GROUP BY agent_id")}
+    waiting = {r[0]: r[1] for r in conn.execute("SELECT agent_id, COUNT(*) FROM agent_tasks WHERE status IN "
+                                                "('planned', 'pending') GROUP BY agent_id")}
+    done = {r[0]: (r[1], r[2] or 0) for r in conn.execute(
+        "SELECT agent_id, COUNT(*), SUM(status IN ('failed', 'denied')) FROM agent_runs WHERE started_at >= ? GROUP "
+        "BY agent_id", (since,))}
+    ingest_running = conn.execute("SELECT COUNT(*) FROM jobs WHERE job_type = 'ingest_source' AND state = "
+                                  "'running'").fetchone()[0]
+    ingest_waiting = conn.execute("SELECT COUNT(*) FROM jobs WHERE job_type = 'ingest_source' AND state IN ('queued', "
+                                  "'retry')").fetchone()[0]
+    ingest_done = conn.execute("SELECT COUNT(*), SUM(status = 'failed') FROM source_runs WHERE started_at >= ?",
+                               (since,)).fetchone()
+    numbers = _flow_numbers(conn, st, since, today, opens)
+    state: dict[str, dict] = {}
+    for node in FLOW_NODES:
+        nid, agents = node[0], node[3]
+        if nid == "sources":
+            r, w, d, f = ingest_running, ingest_waiting, ingest_done[0] or 0, ingest_done[1] or 0
+        elif nid == "sites":
+            r, w, d, f = 0, 0, int(any(x["events"] for x in st["sites"])), 0
+        else:
+            r = sum(running.get(a, 0) for a in agents)
+            w = sum(waiting.get(a, 0) for a in agents)
+            d = sum(done.get(a, (0, 0))[0] for a in agents)
+            f = sum(done.get(a, (0, 0))[1] for a in agents)
+        cls = "af-run" if r else "af-bad" if f and f >= d else "af-ok" if d else "af-wait" if w else "af-idle"
+        state[nid] = {"run": r, "wait": w, "done": d, "fail": f, "cls": cls}
+    nodes = {n[0]: n for n in FLOW_NODES}
+    parts = ['<defs><filter id="af-glow" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur '
+             'stdDeviation="6" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>'
+             '</filter><linearGradient id="af-edge" x1="0" x2="1"><stop offset="0" stop-color="#5b6cff"/>'
+             '<stop offset="1" stop-color="#22d3ee"/></linearGradient></defs>']
+    # orchestrator hub and its dispatch lines
+    hub_x, hub_y = _X0 + 3 * _COL + _NW / 2, 46
+    busy_total = sum(s["run"] for s in state.values())
+    for node in FLOW_NODES:
+        if not node[3]:
+            continue
+        x, y = _pos(node)
+        live = state[node[0]]["run"]
+        parts.append(f'<path class="af-spoke{" af-spoke-live" if live else ""}" d="M{hub_x:.0f} {hub_y + 22:.0f} '
+                     f'C{hub_x:.0f} {hub_y + 70:.0f} {x + _NW / 2:.0f} {y - 50:.0f} {x + _NW / 2:.0f} {y:.0f}"/>')
+    for a, b in FLOW_EDGES:
+        d = _curve(nodes[a], nodes[b])
+        flowing = state[a]["done"] or state[a]["run"]
+        hot = state[a]["run"] or state[b]["run"]
+        parts.append(f'<path class="af-edge{" af-flow" if flowing else ""}{" af-hot" if hot else ""}" d="{d}"/>')
+        if hot or flowing:
+            for i in range(3 if hot else 1):
+                parts.append(f'<circle class="af-dot{" af-dot-hot" if hot else ""}" r="{3.2 if hot else 2.4}">'
+                             f'<animateMotion dur="{1.8 if hot else 4.5}s" begin="{i * 0.6:.1f}s" '
+                             f'repeatCount="indefinite" path="{d}"/></circle>')
+    parts.append(f'<g class="af-hub{" af-hub-busy" if busy_total else ""}"><circle cx="{hub_x:.0f}" cy="{hub_y:.0f}" '
+                 f'r="22"/><text x="{hub_x:.0f}" y="{hub_y + 4:.0f}" text-anchor="middle" class="af-hub-icon">◎</text>'
+                 f'<text x="{hub_x + 32:.0f}" y="{hub_y - 3:.0f}" class="af-title">Orkestrator</text>'
+                 f'<text x="{hub_x + 32:.0f}" y="{hub_y + 13:.0f}" class="af-sub">{busy_total} agent(er) arbejder nu'
+                 f'</text></g>')
+    for node in FLOW_NODES:
+        nid, title, sub = node[0], node[1], node[2]
+        x, y = _pos(node)
+        s = state[nid]
+        value, label = numbers[nid]
+        badges = (f'<tspan class="af-b-run">▶ {s["run"]}</tspan> ' if s["run"] else "") + \
+                 (f'<tspan class="af-b-wait">◷ {s["wait"]}</tspan> ' if s["wait"] else "") + \
+                 (f'<tspan class="af-b-done">✓ {s["done"]}</tspan>' if s["done"] else "") + \
+                 (f' <tspan class="af-b-fail">✕ {s["fail"]}</tspan>' if s["fail"] else "")
+        href = f"/agents/{node[3][0]}" if node[3] else ("/sources" if nid == "sources" else "/sites")
+        tip = (f"{title}: {s['run']} i gang, {s['wait']} venter, {s['done']} kørsler det seneste døgn"
+               + (f", {s['fail']} fejlede" if s["fail"] else ""))
+        parts.append(
+            f'<a href="{href}" class="af-node {s["cls"]}"><title>{h(tip)}</title>'
+            f'<rect x="{x}" y="{y}" width="{_NW}" height="{_NH}" rx="12"/>'
+            f'<rect class="af-bar" x="{x}" y="{y + 10}" width="3" height="{_NH - 20}" rx="1.5"/>'
+            f'<text x="{x + 14}" y="{y + 21}" class="af-title">{h(title)}</text>'
+            f'<text x="{x + 14}" y="{y + 37}" class="af-sub">{h(sub)}</text>'
+            f'<text x="{x + 14}" y="{y + 57}" class="af-badges">{badges or IDLE}'
+            f'</text><text x="{x + _NW - 10}" y="{y + 24}" text-anchor="end" class="af-num">{ui.num(value)}</text>'
+            f'<text x="{x + _NW - 10}" y="{y + 57}" text-anchor="end" class="af-numcap">{h(label)}</text></a>')
+    width = _X0 * 2 + 6 * _COL + _NW
+    height = _Y0 + 2 * _ROW + _NH + 24
+    svg = (f'<svg class="af-svg" viewBox="0 0 {width} {height:.0f}" role="img" aria-label="Agenternes arbejde som '
+           f'flow: fra kilder til sites">{"".join(parts)}</svg>')
+    legend = ('<div class="af-legend"><span><i class="af-l-run"></i>arbejder nu</span><span><i class="af-l-ok"></i>'
+              'kørt det seneste døgn</span><span><i class="af-l-wait"></i>har opgaver i kø</span><span><i '
+              'class="af-l-bad"></i>fejler</span><span>Prikkerne viser data, der flyder videre. Klik på en agent.'
+              '</span></div>')
+    return svg + legend
+
+
+def _feed(conn, now) -> str:
+    """Live feed of the newest agent runs, newest first (like a session transcript)."""
+    from datetime import datetime
+    rows = conn.execute("SELECT r.agent_id, r.status, r.started_at, r.finished_at, t.task_type FROM agent_runs r LEFT "
+                        "JOIN agent_tasks t ON t.task_id = r.task_id ORDER BY r.started_at DESC LIMIT 16").fetchall()
+    items = []
+    for r in rows:
+        try:
+            ago = (now - datetime.fromisoformat(r["started_at"])).total_seconds()
+        except (TypeError, ValueError):
+            ago = 0
+        when = f"{ago / 60:.0f} min" if ago < 3600 else f"{ago / 3600:.0f} t" if ago < 86400 else f"{ago / 86400:.0f} d"
+        status = "run" if r["status"] == "running" else "bad" if r["status"] in ("failed", "denied") else "ok"
+        items.append(f'<li class="af-feed-{status}"><span class="af-feed-dot"></span><div><strong>'
+                     f'{h(AGENT_SHORT.get(r["agent_id"], r["agent_id"]))}</strong> '
+                     f'{h(TASK_LABELS.get(r["task_type"] or "", r["task_type"] or ""))}<div class="af-feed-time">'
+                     f'{h(when)} siden</div></div></li>')
+    return ('<ul class="af-feed">' + "".join(items) + "</ul>") if items else \
+        '<p class="small muted">Ingen kørsler endnu.</p>'
+
+
 def _merged(conn, since: str) -> int:
     return conn.execute("SELECT COUNT(*) FROM audit_log WHERE action = 'event.duplicate_merged' AND occurred_at >= ?",
                         (since,)).fetchone()[0]
@@ -369,20 +545,39 @@ def orchestration(req: Request) -> Response:
                     f'{ui.num(a.get("completed") or 0)} ok' + (f' · <span class="bad">{ui.num(a["failed"])} fejl</span>'
                                                                if a.get("failed") else "")]
                    for a in s.agents()]
+    runs_24h = conn.execute("SELECT COUNT(*) FROM agent_runs WHERE started_at >= ?", (since,)).fetchone()[0]
+    waiting_human = sum(open_items.values())
+    kpis = "".join(
+        f'<div class="af-kpi{" " + cls if cls else ""}"><div class="af-kpi-val">{val}</div>'
+        f'<div class="af-kpi-cap">{h(cap)}</div></div>' for val, cap, cls in (
+            (f"{ui.num(running_now)}<small>/{workers}</small>", "agenter arbejder nu", "af-kpi-live" if running_now
+             else ""),
+            (ui.num(runs_24h), "kørsler det seneste døgn", ""),
+            (ui.num(st["placed"]), "events på sitene", ""),
+            (ui.num(content.get("approved", 0)), "artikler klar", ""),
+            (ui.num(waiting_human), "venter på dig", "af-kpi-ok" if not waiting_human else "af-kpi-warn"),
+            ("Til" if pilot else "Fra", "autopilot", "af-kpi-ok" if pilot else "af-kpi-warn")))
+    canvas = (f'<section class="af-canvas" data-live-refresh="/orchestration" aria-label="Live flow">'
+              f'<div class="af-top"><div class="af-kpis">{kpis}</div><span class="af-live"><i></i>LIVE · opdateres '
+              f'hvert 15. sekund</span></div><div class="af-body"><div class="af-graph">'
+              f'{_flow(conn, st, since, today, open_items)}</div><aside class="af-side"><h3>Seneste aktivitet</h3>'
+              f'{_feed(conn, now)}</aside></div></section>')
     body = (ui.page_head("Orkestrering", eyebrow="AGENT OPERATIONS", text=(
-        "Hele kæden fra kilde til site som swimlanes: hvad der venter, hvem der arbejder lige nu, hvad der er nået "
-        "det seneste døgn – og nedenunder agenternes arbejde side om side."),
+        "Hele redaktionen som et levende flow: orkestratoren fordeler opgaver til agenterne, og data flyder fra "
+        "kilder til sites og sociale medier. Lysende agenter arbejder lige nu."),
         actions='<a class="btn" href="/orchestration">' + ui.icon("refresh") + "Opdatér</a>")
-            + board
+            + canvas
             + '<div class="grid cols-3 section-gap">'
-            + ui.card("Agenternes arbejde", timeline, cls="span-2",
+            + ui.card("Agenternes arbejde over tid", timeline, cls="span-2",
                       sub="Hver blok er én kørsel; blokke over hinanden kørte samtidig. Tidsaksen zoomer til "
                           "aktiviteten (højst 6 timer).")
             + "<div>" + _autopilot_card(req, pilot, press, open_items)
-            + '<div class="section-gap">' + ui.card("Redaktionen", run_card) + "</div>"
+            + '<div class="section-gap">' + ui.card("Redaktionen", run_card) + "</div></div></div>"
+            + '<details class="section-gap af-details"><summary>Detaljer pr. trin (swimlanes)</summary>'
+            + board + "</details>"
             + '<div class="section-gap">' + ui.card("Agenterne", ui.table(["Agent", "Status", "Kørsler"], agents_rows),
                                                     flush=True, sub="Klik for at se og redigere instruktioner")
-            + "</div></div></div>")
+            + "</div>")
     return render(req, "Orkestrering", body, (("Orkestrering", ""),))
 
 

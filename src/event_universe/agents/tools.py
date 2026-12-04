@@ -587,7 +587,8 @@ def steward_duplicates(env: ToolEnv) -> dict:
 @tool("steward.proposals")
 def steward_proposals(env: ToolEnv) -> dict:
     from .. import autopilot
-    return autopilot.resolve_proposals(env.conn, actor=_actor(env), now=env.now)
+    result = autopilot.resolve_proposals(env.conn, actor=_actor(env), now=env.now)
+    return {**result, **autopilot.clear_review_queue(env.conn, actor=_actor(env), now=env.now)}
 
 
 @tool("steward.held_drafts")

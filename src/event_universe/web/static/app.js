@@ -412,3 +412,20 @@
     svgParent.appendChild(attr);
   }
 })();
+
+// Orkestrering: refresh the live flow in place every 15 s (only while the tab is visible).
+(function () {
+  "use strict";
+  var box = document.querySelector("[data-live-refresh]");
+  if (!box || !window.fetch || !window.DOMParser) { return; }
+  setInterval(function () {
+    if (document.hidden) { return; }
+    fetch(box.getAttribute("data-live-refresh"), { credentials: "same-origin" }).then(function (r) {
+      return r.ok ? r.text() : null;
+    }).then(function (html) {
+      if (!html) { return; }
+      var fresh = new DOMParser().parseFromString(html, "text/html").querySelector("[data-live-refresh]");
+      if (fresh) { box.innerHTML = fresh.innerHTML; }
+    }).catch(function () { /* keep the current view */ });
+  }, 15000);
+})();

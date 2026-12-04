@@ -23,6 +23,117 @@ def _city(ctx) -> str:
     return ctx.site.city or ctx.site.name or ctx.site.domain
 
 
+def _image(url: str | None) -> dict | None:
+    return ({"url": url, "attribution": "", "alt": "", "caption": "", "srcset": "", "srcset_webp": "", "width": None,
+             "height": None, "hero_url": url, "local": False} if url else None)
+
+
+def _featured(conn, ctx, today: date, preview: bool, exclude: set[str]) -> str:
+    """The featured slot under "Ugens udvalgte": sponsored first, then the owner's pick, else chosen automatically."""
+    from .. import featured
+    item = featured.slot(conn, _site_dict(ctx.site), today, exclude_events=exclude, preview=preview)
+    if not item:
+        return ""
+    sponsored = item["kind"] == "sponsored"
+    kicker = f"Sponsoreret · i samarbejde med {item['sponsor']}" if sponsored else "Fremhævet"
+    body = ed.hero("split", kicker=kicker, title=item["headline"], lede=ed._clip(item["introduction"] or "", 240),
+                   image=_image(item["image"]), level="h2", size="small", cta=("Læs mere", item["url"]),
+                   image_position="left")
+    return (f'<section class="ed-section ed-section--tight ed-featured{" ed-featured--sponsored" if sponsored else ""}" '
+            f'data-component="featured" data-kind="{E(item["kind"])}">{body}</section>')
+
+
+def featured_page(eng, conn, ctx, feature_id: str, slug: str | None, today: date, preview: bool, *, not_found,
+                  page_cls):
+    """The owner's own piece (sponsored or pinned) as a full page; only while it runs."""
+    from .. import featured
+    from ..site_management.legal import body_html
+    item = featured.is_visible(conn, feature_id, ctx.site.site_id, today)
+    if item is None:
+        raise not_found
+    url = f"/fremhaevet/{feature_id}/{data.slugify(item['headline'])}"
+    if slug != data.slugify(item["headline"]):
+        return page_cls(301, "", headers=[("Location", url)], max_age=3600)
+    sponsored = bool(item["sponsored"])
+    label = f"Sponsoreret indhold · i samarbejde med {item['sponsor']}" if sponsored else "Redaktionen anbefaler"
+    hero = ed.article_hero({"headline": item["headline"], "introduction": item["introduction"],
+                            "image": _image(item["image_url"]), "type": "guide"},
+                           crumbs=[("Forside", "/"), (item["headline"], "")], label=label, layout="cover")
+    rel = "sponsored noopener" if sponsored else "noopener"
+    link = (f'<p><a class="ed-button ed-button--accent" href="{E(item["link_url"])}" rel="{rel}" target="_blank">'
+            f'{E(item["link_text"] or "Læs mere")}</a></p>') if item["link_url"] else ""
+    notice = (f'<p class="ed-notice" role="note">Dette er sponsoreret indhold betalt af {E(item["sponsor"])}.</p>'
+              if sponsored else "")
+    blocks = []
+    for block in (item["body"] or "").replace("\r\n", "\n").split("\n\n"):
+        block = block.strip()
+        if block.startswith("## "):
+            heading, _, rest = block.partition("\n")
+            blocks.append(f"<h2>{E(heading[3:].strip())}</h2>" + (body_html(rest) if rest.strip() else ""))
+        elif block:
+            blocks.append(body_html(block))
+    main = hero + _band(f'<div class="ed-stack">{notice}<div class="ed-prose">{"".join(blocks)}</div>{link}'
+                        f'{ads_mod.slot(eng.ads(ctx, preview), "article", "before_gallery")}</div>')
+    page = eng._frame(ctx, title=item["headline"], description=item["introduction"] or item["headline"], path=url,
+                      main=main, preview=preview, og_type="article", image=item["image_url"] or None)
+    if sponsored:  # paid content is not offered to search engines as editorial content
+        page.body = page.body.replace("<title>", '<meta name="robots" content="noindex, follow"><title>', 1)
+    return page
+
+
+WEEKDAYS = ("mandag", "tirsdag", "onsdag", "torsdag", "fredag", "lørdag", "søndag")
+MONTHS = ("januar", "februar", "marts", "april", "maj", "juni", "juli", "august", "september", "oktober", "november",
+          "december")
+
+
+def _short_text(ev: dict, city: str) -> str:
+    """A short factual text from the event's own data, for events whose source publishes no description."""
+    try:
+        day = date.fromisoformat(ev["start_date"])
+        when = f"{WEEKDAYS[day.weekday()]} d. {day.day}. {MONTHS[day.month - 1]}"
+    except (KeyError, TypeError, ValueError):
+        when = ""
+    when += f" kl. {ev['time'].replace(':', '.')}" if ev.get("time_known") and ev.get("time") else ""
+    where = ev.get("venue") or ""
+    town = ev.get("city") or city
+    text = f"{ev['title']} finder sted {when}".rstrip()
+    if where:
+        text += f" på {where}"
+    if town and town.casefold() not in where.casefold():
+        text += f" i {town}"
+    text += "."
+    if ev.get("category"):
+        text += f" Arrangementet hører under {ev['category'].lower()}."
+    if ev.get("ticket_url"):
+        text += " Billetter kan købes via linket på siden."
+    elif ev.get("official_url"):
+        text += " Se arrangørens side for billetter og flere detaljer."
+    return text
+
+
+def _event_links(ev: dict, city: str) -> str:
+    """Useful next steps: tickets, the organiser's page, directions and more of the same on the site."""
+    links = []
+    if (ev.get("ticket_url") or "").startswith("https://"):
+        links.append(ed.link("Køb billetter", ev["ticket_url"], external=True))
+    if ev.get("official_url"):
+        links.append(ed.link("Arrangørens side om eventet", ev["official_url"], external=True))
+    elif ev.get("source_home"):
+        links.append(ed.link(f"Programmet hos {ev.get('venue') or 'arrangøren'}", ev["source_home"], external=True))
+    place = ", ".join(x for x in (ev.get("venue"), ev.get("address"), ev.get("city") or city) if x)
+    if place:
+        links.append(ed.link("Find vej (Google Maps)", "https://www.google.com/maps/search/?" + urlencode(
+            {"api": "1", "query": place}), external=True))
+    if ev.get("venue"):
+        links.append(ed.link(f"Flere events på {ev['venue']}", "/events?" + urlencode({"q": ev["venue"]})))
+    if ev.get("category"):
+        links.append(ed.link(f"Flere events i {ev['category'].lower()}", "/events?" + urlencode(
+            {"category": ev["category"]})))
+    links.append(ed.link("Det sker i weekenden", "/events?when=weekend"))
+    return ('<aside class="ed-panel ed-fact-box" data-component="event_links"><h2 class="ed-label">Links</h2>'
+            '<ul class="ed-prose">' + "".join(f"<li>{x}</li>" for x in links) + "</ul></aside>")
+
+
 def _band(inner: str, cls: str = "") -> str:
     return f'<section class="ed-section {cls}"><div class="ed-container">{inner}</div></section>' if inner else ""
 
@@ -118,6 +229,7 @@ def home(eng, conn, ctx, today: date, preview: bool):
         sections.append(_band(ed.collection("Ugens udvalgte", picks, kicker="Denne uge", layout="spotlight",
                                             city=city, more_link=("Hele ugen", "/events?when=week"), size="display"),
                               "ed-section--tight"))
+        sections.append(_featured(conn, ctx, today, preview, {ev["id"] for ev in picks}))
         sections.append(_band(ads_mod.slot(eng.ads(ctx, preview), "home", "after_spotlight"), "ed-section--tight"))
         # 4. the largest category as a poster rail on an ink band
         cats = data.categories(conn, site.site_id, today, days)
@@ -248,7 +360,9 @@ def event(eng, conn, ctx, event_id: str, slug: str | None, today: date, preview:
     crumbs.append((ev["title"], ""))
     hero = ed.event_hero(ev, layout="stage", city=city, crumbs=crumbs, official=True, link=False, kicker="")
     paragraphs = [p.strip() for p in (ev.get("description") or "").split("\n") if p.strip()]
-    if paragraphs and len(paragraphs[0]) <= 220:  # the hero already shows a first paragraph this short in full
+    if not paragraphs:
+        paragraphs = [_short_text(ev, city)]
+    elif len(paragraphs[0]) <= 220:  # the hero already shows a first paragraph this short in full
         paragraphs = paragraphs[1:]
     status = (ed.empty_state("Arrangementet er aflyst", "Arrangøren har aflyst. Tjek arrangørens side for "
                              "refusion og nye datoer.") if ev.get("cancelled") else "")
@@ -257,10 +371,14 @@ def event(eng, conn, ctx, event_id: str, slug: str | None, today: date, preview:
         body += '<div class="ed-prose">' + "".join(f"<p>{E(p)}</p>" for p in paragraphs[1:]) + "</div>"
     extra = (ev.get("images") or [])[1:2]
     body += "".join(ed.figure(img, size="wide") for img in extra)
+    body += _event_links(ev, city)
     practical = ed.event_practical(ev, city=city, note="Kilde: arrangørens officielle side. Tjek altid detaljerne "
                                                        "der, før du tager afsted.")
-    main = hero + _band(f'<div class="ed-grid ed-split ed-split--aside-first"><div class="ed-split-aside"><div '
-                        f'class="ed-sticky">{practical}</div></div><div class="ed-split-main ed-stack">{body}'
+    aside_ad = ads_mod.slot(eng.ads(ctx, preview), "event", "aside")
+    # With an ad in the column the practical box is not sticky: it would otherwise slide over the ad.
+    aside = f'<div class="ed-stack">{practical}{aside_ad}</div>' if aside_ad else f'<div class="ed-sticky">{practical}</div>'
+    main = hero + _band(f'<div class="ed-grid ed-split ed-split--aside-first"><div class="ed-split-aside">{aside}'
+                        f'</div><div class="ed-split-main ed-stack">{body}'
                         + ads_mod.slot(eng.ads(ctx, preview), "event", "after_body") + "</div></div>")
     related = data.related(conn, site.site_id, ev, today, limit=8)
     before_related = ads_mod.slot(eng.ads(ctx, preview), "event", "before_related")
@@ -278,7 +396,8 @@ def event(eng, conn, ctx, event_id: str, slug: str | None, today: date, preview:
         (f" · {ev['venue']}" if ev.get("venue") else "")
     img = ev.get("image")
     seo_crumbs = [("Forside", "/"), ("Events", "/events"), (ev["title"], ev["url"])]
-    return eng._frame(ctx, title=ev["title"], description=f"{summary}. {ev.get('description') or ''}".strip(),
+    return eng._frame(ctx, title=ev["title"], description=f"{summary}. {ev.get('description') or _short_text(ev, city)}"
+                      .strip(),
                       path=ev["url"], main=main, preview=preview, image=img["url"] if img else None, active="/events",
                       structured=[seo.event_schema(ev, eng.seo_site(ctx)),
                                   seo.breadcrumb_schema(eng.seo_site(ctx), seo_crumbs)])

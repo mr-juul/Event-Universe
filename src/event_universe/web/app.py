@@ -62,6 +62,8 @@ def build_router() -> Router:
     r.add("POST", "/orchestration/run", orchestration.orchestration_run, role="admin")
     r.add("POST", "/orchestration/autopilot", orchestration.orchestration_autopilot, role="admin")
     r.add("GET", "/websources", autonomy.websources)
+    r.add("GET", "/featured", autonomy.featured_admin)
+    r.add("POST", "/featured/{action}", autonomy.featured_post, role="editor")
     r.add("POST", "/websources/{action}", autonomy.websources_post, role="admin")
     r.add("GET", "/agents/{agent_id}", agents.agent_detail)
     r.add("GET", "/agents/{agent_id}/versions/{version}", agents.agent_version)

@@ -858,7 +858,8 @@ def data_steward(ctx: AgentContext) -> dict:
     tickets = ctx.tool("steward.tickets", limit=8)
     summary = (f"{duplicates['merged']} dubletter lagt sammen, {duplicates['kept_apart']} holdt adskilt; "
                f"{proposals['accepted']} rettelser godkendt, {proposals['rejected']} afvist; "
-               f"{drafts['closed']} fastlåste udkast lukket; {tickets['verified']} billetlinks bekræftet")
+               f"{drafts['approved']} holdte artikler udgivet, {drafts['closed']} med faktafejl lukket; "
+               f"{proposals.get('venues_accepted', 0)} steder godkendt; {tickets['verified']} billetlinks bekræftet")
     ctx.decide(summary)
     return {"summary": summary, "duplicates": duplicates, "proposals": proposals, "held_drafts": drafts,
             "tickets": tickets}

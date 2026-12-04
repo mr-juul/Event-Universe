@@ -101,62 +101,103 @@ def resolve_duplicates(conn: sqlite3.Connection, *, actor: str, now: datetime | 
 
 def resolve_proposals(conn: sqlite3.Connection, *, actor: str, now: datetime | None = None,
                       limit: int = 300) -> dict[str, Any]:
-    """Field proposals (title, status, ticket link, category, organiser) from sources that rank below the event's
-    current source. Accepted when the proposing source is the organiser's/venue's own or an agent that read the
-    official page; proposals from other sources are closed after a week (the current value stays)."""
+    """Field proposals (title, status, ticket link, category, organiser) from other sources and agents. The owner
+    wants an overview, not a fact check: every proposal is applied right away, except a ticket link that is not a
+    plain https:// address."""
     now = now or utc_now()
     queue = ReviewQueue(conn)
-    stale_before = iso(now - timedelta(days=STALE_PROPOSAL_DAYS))
     accepted = rejected = 0
-    rows = conn.execute(
-        "SELECT r.*, s.kind AS source_kind, s.trust_rank FROM review_items r LEFT JOIN event_sources s ON "
-        "s.source_id = r.source_id WHERE r.status = 'pending' ORDER BY r.created_at LIMIT ?", (limit,)).fetchall()
+    rows = conn.execute("SELECT * FROM review_items WHERE status = 'pending' ORDER BY created_at LIMIT ?",
+                        (limit,)).fetchall()
     from .ticket_links import TicketLinks
     for r in rows:
-        official = r["source_kind"] in OFFICIAL_KINDS or (r["proposed_by"] or "").startswith("agent:event-research") \
-            or (r["field"] in ("category", "subcategory") and (r["proposed_by"] or "").startswith("agent:"))
-        if r["field"] == "ticket_url" and r["proposed_value"] and not str(r["proposed_value"]).startswith("https://"):
-            official = False
+        ok = not (r["field"] == "ticket_url" and r["proposed_value"]
+                  and not str(r["proposed_value"]).startswith("https://"))
         try:
-            if official:
-                queue.resolve(r["review_id"], accept=True, actor=actor,
-                              note=f"automatisk: foreslået af {r['source_id'] or r['proposed_by']} (officiel kilde)",
-                              now=now)
-                accepted += 1
-            elif r["created_at"] < stale_before:
-                queue.resolve(r["review_id"], accept=False, actor=actor,
-                              note="automatisk: kilden er ikke arrangørens egen; den nuværende værdi beholdes", now=now)
-                rejected += 1
-            else:
-                continue
+            queue.resolve(r["review_id"], accept=ok, actor=actor,
+                          note=f"automatisk: {'brugt' if ok else 'ikke en https-adresse'} (forslag fra "
+                               f"{r['source_id'] or r['proposed_by'] or 'kilde'})", now=now)
         except (ReviewError, EventError, ValueError):
             continue
+        accepted += ok
+        rejected += not ok
         if r["field"] == "ticket_url":
-            TicketLinks(conn).record_queue_decision(r["review_id"], official, "automatisk", actor=actor)
+            TicketLinks(conn).record_queue_decision(r["review_id"], ok, "automatisk", actor=actor)
     return {"accepted": accepted, "rejected": rejected}
 
 
+def clear_review_queue(conn: sqlite3.Connection, *, actor: str, now: datetime | None = None) -> dict[str, Any]:
+    """The rest of the review queue: venue coordinates from the sources are taken as they are, venues without a
+    position and facts research could not confirm are closed (the events stay on the sites)."""
+    from .review_workflow import ReviewWorkflow
+    from .venues import VenueError, VenueRegistry
+    now = now or utc_now()
+    venues = VenueRegistry(conn)
+    flow = ReviewWorkflow(conn, lambda: now)
+    accepted = closed = 0
+    for v in conn.execute("SELECT venue_id, latitude FROM venues WHERE verification_status = 'unverified'").fetchall():
+        try:
+            if v["latitude"] is not None:
+                venues.mark_verified(v["venue_id"], actor=actor, reason="automatisk: kildens position bruges", now=now)
+                accepted += 1
+                continue
+        except VenueError:
+            pass
+        flow.record_decision(f"venue:{v['venue_id']}", "venue", "dismissed", "automatisk: ingen position", actor, None)
+        closed += 1
+    decided = {r[0] for r in conn.execute("SELECT item_key FROM review_decisions")}
+    for (research_id,) in conn.execute(
+            "SELECT research_id FROM research WHERE status = 'current' AND json_extract(findings_json, "
+            "'$[0].verification') IN ('unverified', 'conflict')").fetchall():
+        key = f"research:{research_id}"
+        if key not in decided:
+            flow.record_decision(key, "research", "dismissed", "automatisk: overblik, ikke faktatjek – eventet vises",
+                                 actor, None)
+            closed += 1
+    return {"venues_accepted": accepted, "closed": closed}
+
+
+HARD_CHECKS = {"dates", "times", "fabricated_quotes", "venue_names", "duplicate_content", "image_rights"}
+
+
 def close_held_drafts(conn: sqlite3.Connection, *, actor: str, now: datetime | None = None) -> dict[str, Any]:
-    """Drafts the Editor-in-Chief could not approve are not published. After a day they are closed, so nothing waits
-    for a person; the editorial line simply writes the next story."""
+    """Drafts the Editor-in-Chief held back. The owner wants things to go out: a draft held only for style or
+    thoroughness (editorial value, wording, sources, revision limit) is approved right away. One that got a date,
+    time, venue or quote wrong, or repeats another article, is never published and is closed after a day."""
     from .agents.editorial import ContentStore
     now = now or utc_now()
     before = iso(now - timedelta(hours=HELD_DRAFT_HOURS))
-    closed = []
+    approved = closed = 0
     store = ContentStore(conn)
-    for r in conn.execute("SELECT content_id, current_revision FROM content_items WHERE status = 'unresolved' AND "
-                          "updated_at < ?", (before,)).fetchall():
+    for r in conn.execute("SELECT content_id, current_revision, updated_at FROM content_items WHERE status = "
+                          "'unresolved'").fetchall():
+        last = conn.execute("SELECT reasons_json FROM editorial_decisions WHERE content_id = ? ORDER BY decision_id "
+                            "DESC LIMIT 1", (r["content_id"],)).fetchone()
+        codes = {x.get("code", "") for x in json.loads(last[0] if last else "[]")}
+        hard = {c.split(":", 1)[1] for c in codes if c.startswith("failed_check:")} & HARD_CHECKS
+        if not hard:
+            with transaction(conn):
+                conn.execute("UPDATE content_items SET status = 'approved', approved_at = ?, approved_by = ?, "
+                             "updated_at = ? WHERE content_id = ? AND status = 'unresolved'",
+                             (iso(now), actor, iso(now), r["content_id"]))
+                store.record_decision(r["content_id"], r["current_revision"], "approved", actor=actor,
+                                      reasons=[{"code": "autopilot_approved", "detail": "kun stil/grundighed holdt "
+                                                "den tilbage: " + ", ".join(sorted(codes))[:300]}], now=now)
+                audit.record(conn, actor, "content.approved", "content", r["content_id"], {"autopilot": True}, now)
+            approved += 1
+            continue
+        if r["updated_at"] >= before:
+            continue
         with transaction(conn):
             conn.execute("UPDATE content_items SET status = 'rejected', updated_at = ? WHERE content_id = ? AND "
                          "status = 'unresolved'", (iso(now), r["content_id"]))
             store.record_decision(r["content_id"], r["current_revision"], "rejected", actor=actor,
                                   reasons=[{"code": "autopilot_closed",
-                                            "detail": "holdt tilbage af chefredaktøren i over et døgn; ikke udgivet"}],
-                                  now=now)
+                                            "detail": "fejl i " + ", ".join(sorted(hard)) + "; ikke udgivet"}], now=now)
             audit.record(conn, actor, "content.rejected", "content", r["content_id"], {"reason": "held draft closed"},
                          now)
-        closed.append(r["content_id"])
-    return {"closed": len(closed)}
+        closed += 1
+    return {"closed": closed, "approved": approved}
 
 
 def check_ticket_links(conn: sqlite3.Connection, *, actor: str, limit: int = 8,

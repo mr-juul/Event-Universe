@@ -2,6 +2,8 @@
 social media connection (Facebook pages and Instagram accounts per site)."""
 from __future__ import annotations
 
+from datetime import date
+
 from . import ui
 from .base import act, actor, can, cc, render
 from .http import Request, Response
@@ -96,6 +98,91 @@ def websources_post(req: Request) -> Response:
         return f"Kilden {source_id} er tilføjet og hentes automatisk. {summary}"
 
     return act("/websources", run)
+
+
+# -- featured / sponsored content -----------------------------------------------------------------------------------
+
+def featured_admin(req: Request) -> Response:
+    from .. import featured
+    s = cc(req)
+    sites = SiteRegistry(s.conn).list()
+    today = s.clock().astimezone().date()
+    edit_id = req.arg("edit")
+    current = featured.get(s.conn, edit_id) if edit_id else None
+    rows = []
+    for f in featured.listing(s.conn):
+        running = f["status"] == "active" and f["starts_on"] <= today.isoformat() <= f["ends_on"]
+        state = ("ok", "Vises nu") if running else ("", "Stoppet") if f["status"] == "stopped" else \
+            ("warn", "Planlagt") if f["starts_on"] > today.isoformat() else ("", "Udløbet")
+        actions = ""
+        if can(req, "editor"):
+            actions = (f'<a class="btn sm" href="/featured?edit={h(f["feature_id"])}">Ret</a> '
+                       + (ui.action_button(req, "/featured/stop", "Stop", fields={"feature_id": f["feature_id"]})
+                          if f["status"] == "active" else ""))
+        rows.append([h(f["headline"]) + f'<div class="small muted">{h(f["site_name"] or f["domain"])}</div>',
+                     ui.badge("sp", "info", text=f"Sponsoreret · {f['sponsor']}") if f["sponsored"] else
+                     ui.badge("pick", "", text="Eget valg"),
+                     f'{h(f["starts_on"])} – {h(f["ends_on"])}', ui.badge(state[1], state[0], text=state[1]), actions])
+    now_showing = []
+    for site in sites:
+        item = featured.slot(s.conn, {"site_id": site.site_id, "domain": site.domain, "active": site.active,
+                                      "radius_km": site.radius_km}, today)
+        who = {"sponsored": "Sponsoreret", "pick": "Dit valg", "auto_article": "Agentens valg (artikel)",
+               "auto_event": "Agentens valg (event)"}.get(item["kind"], "") if item else "Intet"
+        now_showing.append([h(site.name or site.domain), h(who), h(item["headline"]) if item else "–"])
+    form = ""
+    if can(req, "editor"):
+        c = current or {}
+        days = ((date.fromisoformat(c["ends_on"]) - date.fromisoformat(c["starts_on"])).days + 1) if c else 7
+        form = ui.card("Ret indhold" if current else "Nyt indhold til forsiden", ui.post_form(req, "/featured/save",
+            (f'<input type="hidden" name="feature_id" value="{h(c.get("feature_id", ""))}">')
+            + ui.select("site_id", "Site", [(x.site_id, x.name or x.domain) for x in sites], c.get("site_id", ""),
+                        blank=None)
+            + '<div class="field"><label><input type="checkbox" name="sponsored" value="1"'
+            + (" checked" if c.get("sponsored", 1) else "") + "> Sponsoreret (vises som “Sponsoreret” og går altid "
+              "forrest)</label></div>"
+            + ui.field("sponsor", "Sponsor", c.get("sponsor", ""), help_text="Vises ved indholdet, fx firmanavnet.")
+            + ui.field("headline", "Overskrift", c.get("headline", ""), required=True)
+            + ui.field("introduction", "Kort intro (vises på forsiden)", c.get("introduction", ""), kind="textarea")
+            + ui.field("body", "Artikel", c.get("body", ""), kind="textarea",
+                       help_text="Tom linje = nyt afsnit. ## i starten af en linje = mellemrubrik.")
+            + ui.field("image_url", "Billede (https-adresse)", c.get("image_url", ""))
+            + ui.field("link_url", "Link (https-adresse)", c.get("link_url", ""))
+            + ui.field("link_text", "Linktekst", c.get("link_text", ""), placeholder="fx Køb billet")
+            + ui.field("starts_on", "Start", c.get("starts_on", today.isoformat()), kind="date")
+            + ui.field("days", "Varighed (dage)", days, kind="number", attrs='min="1" max="365"')
+            + ui.button("Gem", kind="primary", icon_name="publish"), cls=""))
+    body = (ui.page_head("Fremhævet og sponsoreret", eyebrow="SITE MANAGEMENT", text=(
+        "Pladsen under “Ugens udvalgte” på forsiden. Sponsoreret indhold går altid forrest, derefter dit eget valg; "
+        "er der intet, vælger agenten selv den nyeste artikel med billede (ellers ugens mest komplette event)."))
+            + '<div class="grid cols-2">' + form + "<div>"
+            + ui.card("Vises lige nu", ui.table(["Site", "Hvem valgte", "Indhold"], now_showing), flush=True)
+            + '<div class="section-gap">' + ui.card("Alt indhold", ui.table(
+                ["Overskrift", "Type", "Periode", "Status", ""], rows, empty_text="Intet endnu"), flush=True)
+            + "</div></div></div>")
+    return render(req, "Fremhævet og sponsoreret", body, (("Fremhævet og sponsoreret", ""),))
+
+
+def featured_post(req: Request) -> Response:
+    from .. import featured
+    s = cc(req)
+    action = req.params["action"]
+
+    def run() -> str:
+        if action == "stop":
+            featured.stop(s.conn, req.field("feature_id", limit=60), actor=actor(req), now=s.clock())
+            return "Indholdet er stoppet."
+        if action != "save":
+            raise ValueError("Ukendt handling")
+        data = {k: req.field(k, limit=20000 if k == "body" else 2000) for k in (
+            "site_id", "sponsor", "headline", "introduction", "body", "image_url", "link_url", "link_text",
+            "starts_on", "days")}
+        data["sponsored"] = req.field("sponsored", limit=2) == "1"
+        featured.save(s.conn, data, actor=actor(req), feature_id=req.field("feature_id", limit=60) or None,
+                      now=s.clock())
+        return "Gemt. Det vises på forsiden i den valgte periode (inden for et par minutter)."
+
+    return act("/featured", run)
 
 
 # -- social media ------------------------------------------------------------------------------------------------

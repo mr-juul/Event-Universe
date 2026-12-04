@@ -351,6 +351,7 @@ NAV = [
                     ("Logs", "/logs", "logs", None), ("Backups", "/backups", "backup", None)]),
     ("SITE MANAGEMENT", [("Gå live", "/golive", "publish", None),
                          ("Indbakke", "/inbox", "draft", "inbox"),
+                         ("Fremhævet og sponsoreret", "/featured", "spark", None),
                          ("Sociale medier", "/settings/social", "publish", None),
                          ("Status by site", "/management", "sites", None),
                          ("Legal & Compliance", "/management/legal", "shield", None),

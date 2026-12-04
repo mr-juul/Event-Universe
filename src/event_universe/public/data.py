@@ -61,7 +61,9 @@ _SELECT = (
     "e.category, e.start_datetime, e.end_datetime, e.start_date, e.time_precision, e.official_event_url, "
     "e.event_status, e.primary_source_id, e.updated_at, e.venue_name, e.city, l.distance_km, v.name AS v_name, "
     "v.city AS v_city, v.address AS v_address, v.postal_code AS v_postal, v.verification_status AS v_verified, "
-    "v.address_ref AS v_ref FROM event_site_links l JOIN events e ON e.event_id = l.event_id "
+    "v.address_ref AS v_ref, (SELECT CASE WHEN s.kind IN ('venue', 'organizer', 'government') THEN s.base_url END "
+    "FROM event_sources s WHERE s.source_id = e.primary_source_id) AS source_home "
+    "FROM event_site_links l JOIN events e ON e.event_id = l.event_id "
     "LEFT JOIN venues v ON v.venue_id = e.venue_id WHERE l.site_id = ? AND l.active = 1")
 
 
@@ -83,6 +85,7 @@ def _event(row: sqlite3.Row) -> dict:
         "address": row["v_address"] if verified_address else None,
         "postal_code": row["v_postal"] if verified_address else None,
         "official_url": _https(row["official_event_url"]), "status": row["event_status"],
+        "source_home": _https(row["source_home"]),
         "cancelled": row["event_status"] == "cancelled", "distance_km": row["distance_km"],
         "demo": (row["primary_source_id"] or "").startswith(DEMO_SOURCE_PREFIX), "updated_at": row["updated_at"],
         "image": None, "ticket_url": None}
@@ -90,6 +93,11 @@ def _event(row: sqlite3.Row) -> dict:
 
 def _visible(states: tuple[str, ...] = HIDDEN_STATES) -> str:
     return f" AND e.event_status NOT IN ({', '.join(repr(s) for s in states)})"
+
+
+def _autopilot(conn: sqlite3.Connection) -> bool:
+    row = conn.execute("SELECT value_json FROM agent_settings WHERE key = 'autopilot'").fetchone()
+    return bool(row and json.loads(row[0]))
 
 
 def attach_media(conn: sqlite3.Connection, events: list[dict], today: date, site_id: str | None = None) -> list[dict]:
@@ -110,6 +118,15 @@ def attach_media(conn: sqlite3.Connection, events: list[dict], today: date, site
     tickets = {r["event_id"]: r["url"] for r in conn.execute(
         f"SELECT event_id, url FROM ticket_links WHERE status = 'verified' AND event_id IN ({marks}) "
         "ORDER BY decided_at", ids) if _https(r["url"])}
+    if _autopilot(conn):
+        # An overview, not a fact check: the source's own ticket link is shown unless a check found it broken/wrong.
+        bad = {(r["event_id"], r["url"]) for r in conn.execute(
+            f"SELECT event_id, url FROM ticket_links WHERE status IN ('generic_shop', 'login_wall', 'broken', "
+            f"'wrong_event', 'expired', 'rejected') AND event_id IN ({marks})", ids)}
+        for r in conn.execute(f"SELECT event_id, ticket_url FROM events WHERE event_id IN ({marks}) AND ticket_url "
+                              "LIKE 'https://%'", ids):
+            if r["event_id"] not in tickets and (r["event_id"], r["ticket_url"]) not in bad:
+                tickets[r["event_id"]] = r["ticket_url"]
     for e in events:
         legacy = images.get(e["id"])
         if legacy:

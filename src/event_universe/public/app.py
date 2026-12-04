@@ -230,6 +230,10 @@ class PublicEngine:
                 return self._articles(conn, ctx, today, preview)
             if len(parts) in (2, 3) and all(_SEGMENT.match(p) for p in parts[1:]):
                 return self._article(conn, ctx, parts[1], parts[2] if len(parts) == 3 else None, today, preview)
+        if parts and parts[0] == "fremhaevet" and len(parts) in (2, 3) and all(_SEGMENT.match(p) for p in parts[1:]) \
+                and self.editorial(ctx):
+            return editorial_pages.featured_page(self, conn, ctx, parts[1], parts[2] if len(parts) == 3 else None,
+                                                 today, preview, not_found=NotFound, page_cls=Page)
         raise NotFound
 
     # -- helpers ---------------------------------------------------------------------------------------------------

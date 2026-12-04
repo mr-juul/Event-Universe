@@ -895,6 +895,9 @@ EXTRA_PLACEMENTS = {
                             "partner": "adsense", "active": True},
     "article-end": {"page_type": "article", "position": "before_gallery", "format": "billboard",
                     "partner": "adsense", "active": True},
+    # event pages are the most visited pages: a rectangle under the practical box (which then stops being sticky)
+    "event-aside": {"page_type": "event", "position": "aside", "format": "rectangle", "partner": "adsense",
+                    "active": True},
 }
 
 
@@ -914,16 +917,19 @@ def extend_placements(conn: sqlite3.Connection, *, actor: str = "installer") -> 
         placements = data.get("placements") or {}
         if not any(p.get("partner") == "adsense" for p in placements.values() if isinstance(p, dict)):
             continue
-        known = conn.execute("SELECT 1 FROM audit_log WHERE action = 'ads.placements_extended' AND entity_id = ?",
-                             (site["site_id"],)).fetchone()
-        missing = {k: v for k, v in EXTRA_PLACEMENTS.items() if k not in placements}
-        if not missing or known:
+        added_before = set()
+        for (detail,) in conn.execute("SELECT detail_json FROM audit_log WHERE action = 'ads.placements_extended' AND "
+                                      "entity_id = ?", (site["site_id"],)):
+            added_before |= set(json.loads(detail or "{}").get("added", []))
+        # Each standard placement is added once; one the owner later removed stays removed.
+        missing = {k: v for k, v in EXTRA_PLACEMENTS.items() if k not in placements and k not in added_before}
+        if not missing:
             continue
         if any(r["scope"] == scope and r["kind"] == "ads" for r in store.pending()):
             continue  # the owner is editing the ad setup; do not interfere
         new = {**data, "placements": {**placements, **missing}}
         revision = store.draft(scope, "ads", new, actor=actor,
-                               note="Flere annoncepladser (forside-agenda, listeoversigt, artikel-slut)")
+                               note="Flere annoncepladser: " + ", ".join(sorted(missing)))
         try:
             store.approve(revision, actor=actor, statement="Ejerens instruks: flere annoncepladser på de godkendte "
                                                             "AdSense-placeringer (samme partner og samme regler).")

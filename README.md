@@ -106,8 +106,16 @@ der før ventede i Review-køen:
   Det er ejerens juridiske beslutning; slå det fra under *Orkestrering*, og fjern et billede, hvis nogen beder om det.
 - **SoMe-agenten** skriver opslag til Facebook og Instagram. Forbind under *Indstillinger → Sociale medier*
   (Meta-app + nøgle; guiden viser hvordan), vælg side pr. site og slå "Start opslag" til pr. kanal.
-- **Flere annoncer:** forside (før agendaen), eventoversigt (efter "Udvalgt lige nu"), artikeloversigten og i
-  slutningen af artikler – automatisk tilføjet sites, der allerede kører godkendte AdSense-annoncer.
+- **Review-køen tømmes af sig selv:** rettelser fra kilder og agenter bruges med det samme, stedernes positioner
+  godtages, og usikre fakta lukkes (eventet vises stadig – det er et overblik, ikke et faktatjek). Artikler, der kun
+  blev holdt tilbage for stil, udgives; kun artikler med forkert dato, tid, sted eller citat udgives aldrig.
+- **Fremhævet og sponsoreret** (Site Management): skriv selv en artikel, markér den som sponsoreret, vælg sponsor,
+  start og varighed. Den får pladsen under "Ugens udvalgte" på forsiden og sin egen side. Sponsoreret går altid
+  forrest, derefter dit eget valg; ellers vælger systemet den nyeste artikel med billede (ellers ugens bedste event).
+- **Eventsider:** alle events har deres egen side med kort tekst (også når kilden ingen tekst har), billetlink,
+  arrangørens side, "Find vej" og links til flere events – og en annonceplads under praktisk-boksen.
+- **Flere annoncer:** forside (før agendaen), eventoversigt (efter "Udvalgt lige nu"), artikeloversigten,
+  eventsider og i slutningen af artikler – automatisk tilføjet sites, der allerede kører godkendte AdSense-annoncer.
 
 ## Data og backup
 
