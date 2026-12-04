@@ -12,8 +12,8 @@
       "output_schema": {"type": "object", "required": ["summary", "health", "bottlenecks", "recommendations"], "properties": {"summary": {"type": "string"}, "health": {"type": "string", "enum": ["healthy", "degraded", "blocked"]}, "bottlenecks": {"type": "array"}, "recommendations": {"type": "array"}, "metrics": {"type": "object"}}},
       "tools": ["operations.summary", "quality.report", "knowledge.write"],
       "permissions": ["operations.read", "quality.read", "knowledge.write"],
-      "limits": {"max_tool_calls": 10, "max_ai_calls": 1, "max_web_reads": 0, "timeout_seconds": 120, "max_attempts": 2},
-      "provider": {"execution": "deterministic"},
+      "limits": {"max_tool_calls": 10, "max_ai_calls": 2, "max_web_reads": 0, "timeout_seconds": 120, "max_attempts": 2},
+      "provider": {"execution": "ai_optional"},
       "enabled": true
     },
     {
@@ -27,8 +27,8 @@
       "output_schema": {"type": "object", "required": ["decisions"], "properties": {"decisions": {"type": "array"}}},
       "tools": ["event.get", "event.list_upcoming", "research.find", "opportunity.record", "opportunity.get", "opportunity.list", "opportunity.decide", "content.coverage", "knowledge.read", "settings.read"],
       "permissions": ["events.read", "research.read", "opportunities.write", "opportunities.read", "drafts.read", "knowledge.read", "settings.read"],
-      "limits": {"max_tool_calls": 200, "max_ai_calls": 1, "max_web_reads": 0, "timeout_seconds": 120, "max_attempts": 3},
-      "provider": {"execution": "deterministic"},
+      "limits": {"max_tool_calls": 200, "max_ai_calls": 2, "max_web_reads": 0, "timeout_seconds": 120, "max_attempts": 3},
+      "provider": {"execution": "ai_optional"},
       "enabled": true
     },
     {
@@ -42,8 +42,8 @@
       "output_schema": {"type": "object", "required": ["research_ids", "verification"], "properties": {"research_ids": {"type": "array"}, "verification": {"type": "object"}, "proposals": {"type": "array"}, "reused": {"type": "array"}}},
       "tools": ["event.get", "event.sources", "web.read_page", "research.find", "research.store", "event.propose_update", "knowledge.write"],
       "permissions": ["events.read", "web.read", "research.read", "research.write", "events.propose", "knowledge.write"],
-      "limits": {"max_tool_calls": 80, "max_ai_calls": 1, "max_web_reads": 6, "timeout_seconds": 300, "max_attempts": 3},
-      "provider": {"execution": "deterministic"},
+      "limits": {"max_tool_calls": 80, "max_ai_calls": 6, "max_web_reads": 6, "timeout_seconds": 300, "max_attempts": 3},
+      "provider": {"execution": "ai_optional"},
       "enabled": true
     },
     {
@@ -57,7 +57,7 @@
       "output_schema": {"type": "object", "required": ["event_id", "enrichment"], "properties": {"event_id": {"type": "string"}, "enrichment": {"type": "object"}, "proposals": {"type": "array"}}},
       "tools": ["event.get", "event.list_upcoming", "venue.get", "research.find", "event.propose_update", "knowledge.write", "event.write_text"],
       "permissions": ["events.read", "venues.read", "research.read", "events.propose", "knowledge.write", "events.describe"],
-      "limits": {"max_tool_calls": 40, "max_ai_calls": 1, "max_web_reads": 0, "timeout_seconds": 120, "max_attempts": 3},
+      "limits": {"max_tool_calls": 40, "max_ai_calls": 2, "max_web_reads": 0, "timeout_seconds": 120, "max_attempts": 3},
       "provider": {"execution": "ai_optional"},
       "enabled": true
     },
@@ -72,8 +72,8 @@
       "output_schema": {"type": "object", "required": ["opportunity_ids", "signals"], "properties": {"opportunity_ids": {"type": "array"}, "signals": {"type": "array"}}},
       "tools": ["event.list_upcoming", "event.activity", "knowledge.read", "knowledge.write", "opportunity.record", "content.coverage", "settings.read"],
       "permissions": ["events.read", "knowledge.read", "knowledge.write", "opportunities.write", "drafts.read", "settings.read"],
-      "limits": {"max_tool_calls": 40, "max_ai_calls": 1, "max_web_reads": 0, "timeout_seconds": 120, "max_attempts": 3},
-      "provider": {"execution": "deterministic"},
+      "limits": {"max_tool_calls": 40, "max_ai_calls": 2, "max_web_reads": 0, "timeout_seconds": 120, "max_attempts": 3},
+      "provider": {"execution": "ai_optional"},
       "enabled": true
     },
     {
@@ -102,8 +102,8 @@
       "output_schema": {"type": "object", "required": ["content_id", "images", "usable"], "properties": {"content_id": {"type": "string"}, "images": {"type": "array"}, "usable": {"type": "integer"}, "flags": {"type": "array"}}},
       "tools": ["content.get", "event.get", "research.find", "image.record", "review.record"],
       "permissions": ["drafts.read", "events.read", "research.read", "images.research", "drafts.review"],
-      "limits": {"max_tool_calls": 40, "max_ai_calls": 0, "max_web_reads": 0, "timeout_seconds": 300, "max_attempts": 3},
-      "provider": {"execution": "deterministic"},
+      "limits": {"max_tool_calls": 40, "max_ai_calls": 2, "max_web_reads": 0, "timeout_seconds": 300, "max_attempts": 3},
+      "provider": {"execution": "ai_optional"},
       "enabled": true
     },
     {
@@ -117,7 +117,7 @@
       "output_schema": {"type": "object", "required": ["content_id", "verdict", "findings", "proposed"], "properties": {"content_id": {"type": "string"}, "verdict": {"type": "string"}, "findings": {"type": "array"}, "proposed": {"type": "object"}}},
       "tools": ["content.get", "seo.analyze", "review.record"],
       "permissions": ["drafts.read", "seo.analyze", "drafts.review"],
-      "limits": {"max_tool_calls": 20, "max_ai_calls": 1, "max_web_reads": 0, "timeout_seconds": 60, "max_attempts": 3},
+      "limits": {"max_tool_calls": 20, "max_ai_calls": 2, "max_web_reads": 0, "timeout_seconds": 60, "max_attempts": 3},
       "provider": {"execution": "ai_optional"},
       "enabled": true
     },
@@ -132,8 +132,8 @@
       "output_schema": {"type": "object", "required": ["content_id", "verdict", "findings", "proposed"], "properties": {"content_id": {"type": "string"}, "verdict": {"type": "string"}, "findings": {"type": "array"}, "proposed": {"type": "object"}}},
       "tools": ["content.get", "geo.analyze", "review.record"],
       "permissions": ["drafts.read", "geo.analyze", "drafts.review"],
-      "limits": {"max_tool_calls": 30, "max_ai_calls": 0, "max_web_reads": 0, "timeout_seconds": 60, "max_attempts": 3},
-      "provider": {"execution": "deterministic"},
+      "limits": {"max_tool_calls": 30, "max_ai_calls": 2, "max_web_reads": 0, "timeout_seconds": 60, "max_attempts": 3},
+      "provider": {"execution": "ai_optional"},
       "enabled": true
     },
     {
@@ -147,7 +147,7 @@
       "output_schema": {"type": "object", "required": ["content_id", "verdict", "checks", "feedback"], "properties": {"content_id": {"type": "string"}, "verdict": {"type": "string", "enum": ["approve", "revise", "reject"]}, "checks": {"type": "array"}, "feedback": {"type": "array"}}},
       "tools": ["content.get", "content.reviews", "event.get", "editorial.check", "review.record", "content.decide", "knowledge.write"],
       "permissions": ["drafts.read", "events.read", "drafts.review", "editorial.decide", "knowledge.write"],
-      "limits": {"max_tool_calls": 60, "max_ai_calls": 1, "max_web_reads": 0, "timeout_seconds": 300, "max_attempts": 3},
+      "limits": {"max_tool_calls": 60, "max_ai_calls": 2, "max_web_reads": 0, "timeout_seconds": 300, "max_attempts": 3},
       "provider": {"execution": "ai_optional", "model": null, "max_ai_credits": 30},
       "enabled": true
     },
@@ -162,8 +162,8 @@
       "output_schema": {"type": "object", "required": ["summary", "refreshed", "town_placement", "unplaced", "recommendations"], "properties": {"summary": {"type": "string"}, "refreshed": {"type": "object"}, "town_placement": {"type": "object"}, "unplaced": {"type": "object"}, "sites": {"type": "array"}, "recommendations": {"type": "array"}}},
       "tools": ["distribution.refresh", "distribution.place_by_town", "distribution.unplaced", "distribution.coverage", "knowledge.write"],
       "permissions": ["distribution.write", "distribution.read", "knowledge.write"],
-      "limits": {"max_tool_calls": 10, "max_ai_calls": 0, "max_web_reads": 0, "timeout_seconds": 300, "max_attempts": 2},
-      "provider": {"execution": "deterministic"},
+      "limits": {"max_tool_calls": 10, "max_ai_calls": 2, "max_web_reads": 0, "timeout_seconds": 300, "max_attempts": 2},
+      "provider": {"execution": "ai_optional"},
       "enabled": true
     },
     {
@@ -177,8 +177,8 @@
       "output_schema": {"type": "object", "required": ["summary", "changes", "remaining", "advisories"], "properties": {"summary": {"type": "string"}, "changes": {"type": "array"}, "remaining": {"type": "array"}, "advisories": {"type": "array"}, "house_design": {"type": "string"}}},
       "tools": ["design.audit", "design.apply"],
       "permissions": ["design.read", "design.write"],
-      "limits": {"max_tool_calls": 5, "max_ai_calls": 0, "max_web_reads": 0, "timeout_seconds": 120, "max_attempts": 2},
-      "provider": {"execution": "deterministic"},
+      "limits": {"max_tool_calls": 5, "max_ai_calls": 2, "max_web_reads": 0, "timeout_seconds": 120, "max_attempts": 2},
+      "provider": {"execution": "ai_optional"},
       "enabled": true
     },
     {
@@ -192,8 +192,8 @@
       "output_schema": {"type": "object", "required": ["summary", "added", "rejected"], "properties": {"summary": {"type": "string"}, "added": {"type": "array"}, "rejected": {"type": "array"}}},
       "tools": ["sources.scout"],
       "permissions": ["sources.manage"],
-      "limits": {"max_tool_calls": 3, "max_ai_calls": 0, "max_web_reads": 0, "timeout_seconds": 1200, "max_attempts": 2},
-      "provider": {"execution": "deterministic"},
+      "limits": {"max_tool_calls": 3, "max_ai_calls": 2, "max_web_reads": 0, "timeout_seconds": 1200, "max_attempts": 2},
+      "provider": {"execution": "ai_optional"},
       "enabled": true
     },
     {
@@ -207,8 +207,8 @@
       "output_schema": {"type": "object", "required": ["summary", "paused", "warnings"], "properties": {"summary": {"type": "string"}, "paused": {"type": "array"}, "healthy": {"type": "integer"}, "warnings": {"type": "array"}, "active": {"type": "integer"}}},
       "tools": ["sources.watch"],
       "permissions": ["sources.manage"],
-      "limits": {"max_tool_calls": 3, "max_ai_calls": 0, "max_web_reads": 0, "timeout_seconds": 120, "max_attempts": 2},
-      "provider": {"execution": "deterministic"},
+      "limits": {"max_tool_calls": 3, "max_ai_calls": 2, "max_web_reads": 0, "timeout_seconds": 120, "max_attempts": 2},
+      "provider": {"execution": "ai_optional"},
       "enabled": true
     },
     {
@@ -220,10 +220,10 @@
       "instructions": "You are the Data Steward of Event Universe. Decide pending data questions with the documented rules so nothing waits for a person. Merge only near-identical events on the same day and place, keep the event with the strongest source, and move the other's source records to it. Accept corrections only from official sources; when in doubt keep the current value. Never edit event text and never publish. Return only the JSON object defined by the output schema.",
       "input_schema": {"type": "object", "properties": {}},
       "output_schema": {"type": "object", "required": ["summary", "duplicates", "proposals", "held_drafts", "tickets"], "properties": {"summary": {"type": "string"}, "duplicates": {"type": "object"}, "proposals": {"type": "object"}, "held_drafts": {"type": "object"}, "tickets": {"type": "object"}}},
-      "tools": ["steward.duplicates", "steward.proposals", "steward.held_drafts", "steward.tickets"],
+      "tools": ["steward.borderline", "steward.duplicates", "steward.proposals", "steward.held_drafts", "steward.tickets"],
       "permissions": ["events.steward"],
-      "limits": {"max_tool_calls": 6, "max_ai_calls": 0, "max_web_reads": 0, "timeout_seconds": 600, "max_attempts": 2},
-      "provider": {"execution": "deterministic"},
+      "limits": {"max_tool_calls": 8, "max_ai_calls": 2, "max_web_reads": 0, "timeout_seconds": 600, "max_attempts": 2},
+      "provider": {"execution": "ai_optional"},
       "enabled": true
     },
     {
@@ -237,8 +237,8 @@
       "output_schema": {"type": "object", "required": ["summary", "harvested", "decided"], "properties": {"summary": {"type": "string"}, "harvested": {"type": "object"}, "decided": {"type": "object"}}},
       "tools": ["images.harvest", "images.decide"],
       "permissions": ["images.decide"],
-      "limits": {"max_tool_calls": 4, "max_ai_calls": 0, "max_web_reads": 0, "timeout_seconds": 300, "max_attempts": 2},
-      "provider": {"execution": "deterministic"},
+      "limits": {"max_tool_calls": 4, "max_ai_calls": 2, "max_web_reads": 0, "timeout_seconds": 300, "max_attempts": 2},
+      "provider": {"execution": "ai_optional"},
       "enabled": true
     },
     {
@@ -252,7 +252,7 @@
       "output_schema": {"type": "object", "required": ["summary", "queued", "channels"], "properties": {"summary": {"type": "string"}, "queued": {"type": "integer"}, "channels": {"type": "array"}}},
       "tools": ["posts.plan", "posts.candidates"],
       "permissions": ["posts.write"],
-      "limits": {"max_tool_calls": 3, "max_ai_calls": 1, "max_web_reads": 0, "timeout_seconds": 300, "max_attempts": 2},
+      "limits": {"max_tool_calls": 3, "max_ai_calls": 2, "max_web_reads": 0, "timeout_seconds": 300, "max_attempts": 2},
       "provider": {"execution": "ai_optional"},
       "enabled": true
     }

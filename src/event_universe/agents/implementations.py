@@ -3,6 +3,7 @@ its context. Deterministic logic is used wherever it is sufficient; AI is used o
 and the agent's definition allows it, and AI output is always validated and checked like any other draft."""
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -38,6 +39,7 @@ class AgentContext:
     decisions: list[str] = field(default_factory=list)
     output_refs: list[str] = field(default_factory=list)
     model: str | None = None
+    owner_ai: bool = False  # the owner switched this agent to AI in the Control Center
 
     @property
     def input(self) -> dict:
@@ -109,6 +111,26 @@ def _source_kind(record: dict) -> str:
 def _page_kind(url: str) -> str:
     host = (urlsplit(url).hostname or "").lower()
     return "secondary" if any(r in host for r in RESELLERS) else "official"
+
+
+PAGE_CHECK_SCHEMA = {"type": "object", "required": ["title_quote", "date_quote"],
+                     "properties": {"title_quote": {"type": "string"}, "date_quote": {"type": "string"}}}
+
+
+def _ai_page_check(ctx: AgentContext, title: str, start: date, text: str) -> dict[str, str]:
+    """AI looks for the event's title and date on its official page where the rules could not (other wording, other
+    date formats). It must quote the page; a quote that is not literally on the page is ignored."""
+    out = ctx.try_ai("Find eventets titel og dato på siden. Svar med et ordret citat fra sidens tekst for hver "
+                     "(højst 150 tegn), eller en tom streng hvis det ikke står der. Datoen skal være netop denne dato.",
+                     {"event_title": title, "event_date": start.isoformat(), "page_text": text[:5000]},
+                     PAGE_CHECK_SCHEMA)
+    page = " ".join(text.split()).casefold()
+    found = {}
+    for key, field_name in (("title", "title_quote"), ("date", "date_quote")):
+        quote = " ".join(str((out or {}).get(field_name) or "").split())
+        if len(quote) >= 4 and quote.casefold() in page and (key != "date" or str(start.day) in quote):
+            found[key] = quote
+    return found
 
 
 def research_event(ctx: AgentContext, event_id: str, *, ttl_days: int) -> tuple[str, str, list, bool]:
@@ -184,6 +206,10 @@ def research_event(ctx: AgentContext, event_id: str, *, ttl_days: int) -> tuple[
                 elif ok:
                     claims.append({"field": key, "value": values[key], "sources": [ref],
                                    "reason": "stated on a ticket reseller page"})
+            if ctx.owner_ai and kind == "official" and not (checks["title"] and checks["date"]):
+                for key, quote in _ai_page_check(ctx, title, start, page["text"]).items():
+                    if not checks.get(key):
+                        confirm(key, values[key], ref, f"AI read the official page: “{quote[:120]}”")
             if kind == "official":
                 confirm("official_url", url, ref, "official event page reachable")
                 stated = stated_start_time(page["text"]) if not hhmm and checks["date"] else None
@@ -895,10 +921,23 @@ def source_watch(ctx: AgentContext) -> dict:
     return {"summary": summary, **result}
 
 
+SAME_SCHEMA = {"type": "object", "required": ["same"], "properties": {"same": {"type": "array",
+                                                                             "items": {"type": "integer"}}}}
+
+
 def data_steward(ctx: AgentContext) -> dict:
     """Takes the decisions that used to wait in the review queue: duplicates, field proposals, held drafts and
     ticket links."""
-    duplicates = ctx.tool("steward.duplicates")
+    ai_same: list[int] = []
+    if ctx.owner_ai:
+        pairs = ctx.tool("steward.borderline")
+        if pairs:
+            out = ctx.try_ai("Afgør for hvert par, om de to beskrivelser er det SAMME event (samme optræden, samme "
+                             "dag). Forskellige forestillinger, tidspunkter eller kunstnere er ikke det samme. Svar "
+                             "med candidate_id for de par, der er samme event.", {"pairs": pairs}, SAME_SCHEMA)
+            known = {p["candidate_id"] for p in pairs}
+            ai_same = [i for i in (out or {}).get("same", []) if i in known]
+    duplicates = ctx.tool("steward.duplicates", ai_same=ai_same)
     proposals = ctx.tool("steward.proposals")
     drafts = ctx.tool("steward.held_drafts")
     tickets = ctx.tool("steward.tickets", limit=8)
@@ -931,11 +970,15 @@ def social_media_agent(ctx: AgentContext) -> dict:
     messages = {}
     candidates = ctx.tool("posts.candidates") if ctx.use_ai else []
     if candidates:
-        out = ctx.try_ai("Omskriv hvert opslag til et kort, levende dansk SoMe-opslag (højst 400 tegn, gerne 1-2 "
-                         "relevante emojis, ingen hashtag-spam). Behold alle fakta præcis; tilføj ingen nye. Linket "
-                         "tilføjes automatisk.", {"posts": [{"id": c["key"], "network": c["network"],
-                                                             "text": c["message"]} for c in candidates[:20]]},
-                         POSTS_AI_SCHEMA)
+        out = ctx.try_ai(
+            "Du er en erfaren dansk SoMe-redaktør for et lokalt eventmedie. Omskriv hvert opslag, så det fanger "
+            "læseren: en stærk første linje (krog) der vækker nysgerrighed eller lyst, derefter hvad/hvornår/hvor, en "
+            "tydelig opfordring (fx 'Sikr dig billetter' eller 'Se hele programmet') og 2-4 relevante emojis. "
+            "Facebook: 300-500 tegn, gerne et spørgsmål til læseren. Instagram: lidt mere personligt, 3-6 relevante "
+            "hashtags til sidst. Brug KUN fakta fra teksten (titel, dato, tid, sted, beskrivelse); find ikke på "
+            "priser, udsolgt, 'mest populære' eller citater. Linket tilføjes automatisk; skriv ikke selve URL'en.",
+            {"posts": [{"id": c["key"], "network": c["network"], "type": c["subject_type"], "text": c["message"]}
+                       for c in candidates[:20]]}, POSTS_AI_SCHEMA)
         known = {c["key"] for c in candidates}
         messages = {p["id"]: p["message"].strip()[:1500] for p in (out or {}).get("posts", [])
                     if p.get("id") in known and str(p.get("message", "")).strip()}
@@ -945,6 +988,28 @@ def social_media_agent(ctx: AgentContext) -> dict:
                + (f", {live} live" if result["channels"] else "; ingen kanaler forbundet"))
     ctx.decide(summary)
     return {"summary": summary, **result}
+
+
+# -- AI for every agent -------------------------------------------------------------------------------------------
+
+# Agents whose work is rule-based by nature: with AI switched on, the model reads the result and explains it in plain
+# Danish with concrete advice for the owner (shown on the orchestration page). It never changes data.
+GENERIC_AI = frozenset({"platform-director", "editorial-director", "trend-intelligence", "image-research", "geo",
+                        "geo-distribution", "site-design", "source-scout", "source-watch", "image-rights"})
+NOTE_SCHEMA = {"type": "object", "required": ["summary", "advice"],
+               "properties": {"summary": {"type": "string"}, "advice": {"type": "array", "items": {"type": "string"}}}}
+
+
+def ai_note(ctx: AgentContext, output: dict) -> dict | None:
+    data = json.dumps(output, ensure_ascii=False, default=str)[:6000]
+    out = ctx.try_ai(f"Du er {ctx.definition.name} i et automatisk eventmedie. Læs resultatet af din kørsel og "
+                     "skriv på dansk: en kort opsummering (højst 2 sætninger) til ejeren og højst 3 konkrete råd, der "
+                     "kan give flere events, flere læsere eller færre fejl. Kun ud fra data; find ikke på tal.",
+                     {"result": data}, NOTE_SCHEMA)
+    if not out:
+        return None
+    return {"summary": str(out.get("summary", ""))[:400],
+            "advice": [str(a)[:200] for a in (out.get("advice") or [])[:3]], "model": ctx.model}
 
 
 IMPLEMENTATIONS: dict[str, Callable[[AgentContext], dict]] = {

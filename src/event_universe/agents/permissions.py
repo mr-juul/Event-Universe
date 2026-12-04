@@ -94,6 +94,7 @@ TOOL_PERMISSIONS = {
     "sources.scout": "sources.manage",
     "sources.watch": "sources.manage",
     "steward.duplicates": "events.steward",
+    "steward.borderline": "events.steward",
     "steward.proposals": "events.steward",
     "steward.held_drafts": "events.steward",
     "steward.tickets": "events.steward",

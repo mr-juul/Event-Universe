@@ -13,11 +13,12 @@ channel's daily limit. Until then the posts are visible in the Control Center as
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import uuid
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -189,24 +190,55 @@ def set_channel(conn: sqlite3.Connection, site_id: str, network: str, account_id
 
 
 def set_live(conn: sqlite3.Connection, site_id: str, network: str, live: bool, *, actor: str,
-             max_per_day: int | None = None, now: datetime | None = None) -> None:
+             max_per_day: int | None = None, times: str | None = None, now: datetime | None = None) -> None:
     now_s = iso(now or utc_now())
+    clean = None
+    if times is not None:
+        parsed = parse_times(times)
+        if not parsed:
+            raise SocialError("skriv mindst ét tidspunkt, fx 10, 16, 19")
+        clean, max_per_day = ",".join(parsed), len(parsed)
     with transaction(conn):
         changed = conn.execute(
-            "UPDATE social_channels SET live = ?, max_posts_per_day = COALESCE(?, max_posts_per_day), updated_at = ? "
-            "WHERE site_id = ? AND network = ?", (int(live), max_per_day, now_s, site_id, network)).rowcount
+            "UPDATE social_channels SET live = ?, max_posts_per_day = COALESCE(?, max_posts_per_day), post_times = "
+            "COALESCE(?, post_times), updated_at = ? WHERE site_id = ? AND network = ?",
+            (int(live), max_per_day, clean, now_s, site_id, network)).rowcount
         if not changed:
             raise SocialError("vælg en side eller konto først")
         audit.record(conn, actor, "social.live" if live else "social.paused", "site", site_id,
-                     {"network": network, "max_per_day": max_per_day}, now)
+                     {"network": network, "times": clean, "max_per_day": max_per_day}, now)
 
 
 # -- composing (Social Media agent) -------------------------------------------------------------------------------
+
+EMOJI = {"musik": "🎶", "koncert": "🎸", "rock": "🎸", "jazz": "🎷", "teater": "🎭", "comedy": "😂", "standup": "😂",
+         "sport": "⚽", "børn": "🧸", "familie": "🧸", "udstilling": "🖼️", "kunst": "🎨", "film": "🎬", "mad": "🍽️",
+         "festival": "🎪", "foredrag": "🎤", "dans": "💃", "litteratur": "📚", "marked": "🛍️", "jul": "🎄"}
+OPENERS = (
+    "{emoji} {rel_cap} går det løs: {title}{place}!",
+    "{emoji} Sæt kryds i kalenderen: {title}{place} {rel}.",
+    "{emoji} Mangler du planer {rel}? Her er et bud: {title}{place}.",
+    "{emoji} {title}{place} {rel} – er du med?",
+    "{emoji} Det sker {rel}: {title}{place}.",
+)
+SHORT_DAYS = ("man.", "tir.", "ons.", "tor.", "fre.", "lør.", "søn.")
+
 
 def _when(event: dict) -> str:
     day = date.fromisoformat(event["start_date"])
     text = f"{WEEKDAYS[day.weekday()]} d. {day.day}. {MONTHS[day.month - 1]}"
     return text + (f" kl. {event['time'].replace(':', '.')}" if event.get("time") else "")
+
+
+def _relative(day: date, today: date) -> str:
+    delta = (day - today).days
+    if delta == 0:
+        return "i aften"
+    if delta == 1:
+        return "i morgen"
+    if 1 < delta < 7:
+        return f"på {WEEKDAYS[day.weekday()]}"
+    return f"d. {day.day}. {MONTHS[day.month - 1]}"
 
 
 def _short(text: str, limit: int) -> str:
@@ -217,34 +249,129 @@ def _short(text: str, limit: int) -> str:
     return cut + "…"
 
 
+def _teaser(text: str, limit: int = 170) -> str:
+    """The description's first sentence (or two short ones): the part that makes people curious."""
+    text = " ".join((text or "").split())
+    sentences = re.split(r"(?<=[.!?])\s+", text)
+    out = ""
+    for s in sentences:
+        if len(out) + len(s) > limit:
+            break
+        out = f"{out} {s}".strip()
+    return out or _short(text, limit)
+
+
+def _tag(text: str) -> str:
+    return "#" + re.sub(r"[^0-9a-zæøåA-ZÆØÅ]", "", (text or "").title().replace(" ", ""))
+
+
+def _hashtags(site: Mapping, category: str = "") -> str:
+    city = (site["city"] if "city" in site.keys() and site["city"] else "") or ""
+    tags = [t for t in (_tag(city) if city else "", _tag(category.lower()) if category else "",
+                        _tag(site["domain"].split(".")[0])) if len(t) > 2]
+    return " ".join(dict.fromkeys(tags))
+
+
 def _absolute(domain: str, url: str | None) -> str:
     if not url:
         return ""
     return url if url.startswith("https://") else f"https://{domain}{url}" if url.startswith("/") else ""
 
 
+def event_post(e: dict, site: Mapping, today: date) -> str:
+    """A post that makes people stop scrolling: an opener with the day, a teaser from the organiser's own text,
+    the practical line and a call to action. Only facts from the event; the wording varies from post to post."""
+    category = (e.get("category") or "").lower()
+    emoji = next((v for k, v in EMOJI.items() if k in category or k in e["title"].lower()), "✨")
+    day = date.fromisoformat(e["start_date"])
+    rel = _relative(day, today)
+    venue = e.get("venue") or ""
+    place = f" på {venue}" if venue and venue.lower() not in e["title"].lower() else ""
+    opener = OPENERS[sum(map(ord, e["id"])) % len(OPENERS)]
+    head = opener.format(emoji=emoji, rel=rel, rel_cap=rel[:1].upper() + rel[1:], title=e["title"], place=place)
+    teaser = _teaser(e.get("description") or "")
+    practical = f"🗓️ {SHORT_DAYS[day.weekday()]} {day.day}. {MONTHS[day.month - 1][:3]}." + (
+        f" kl. {e['time'].replace(':', '.')}" if e.get("time") else "") + (f" · 📍 {e['venue']}" if e.get("venue") else "")
+    cta = "🎟️ Billetter og alt det praktiske her 👇" if e.get("ticket_url") else "👉 Alt om eventet her 👇"
+    parts = [head, teaser, practical, cta, _hashtags(site, category)]
+    return "\n\n".join(p for p in parts if p)
+
+
+def article_post(a: dict, site: Mapping) -> str:
+    kind = {"guide": "Ny guide", "weekend_guide": "Weekendguide"}.get(a.get("type") or "", "Nyt fra redaktionen")
+    intro = _teaser(a.get("description") or a.get("introduction") or "", 230)
+    return "\n\n".join(p for p in (f"📰 {kind}: {a['headline']}", intro, "👉 Læs hele artiklen her 👇",
+                                   _hashtags(site)) if p)
+
+
+def roundup_post(events: list[dict], site: Mapping, today: date) -> str:
+    city = (site["city"] if "city" in site.keys() and site["city"] else site["name"] or site["domain"])
+    lines = []
+    for e in events[:5]:
+        day = date.fromisoformat(e["start_date"])
+        lines.append(f"• {SHORT_DAYS[day.weekday()].capitalize()} {e['title']}" + (f" ({e['venue']})" if e.get("venue")
+                                                                                      else ""))
+    return "\n\n".join((f"🗓️ Weekendens bedste i {city}", "Her er vores bud på, hvad du ikke skal gå glip af:",
+                        "\n".join(lines), "👉 Hele weekendens program her 👇", _hashtags(site)))
+
+
 def compose_for_site(conn: sqlite3.Connection, site: sqlite3.Row, *, today: date) -> list[dict]:
-    """Post candidates for one site: approved articles not posted yet, then events in the next ten days with an
-    image (most interesting first: articles about them, a ticket link, a known time)."""
+    """Post candidates for one site, best first: the weekend round-up (Thursday and Friday), approved articles not
+    posted yet, then events in the next ten days with an image (articles about them, a ticket link and a known
+    time first)."""
     from .public import data
     site_dict = {"site_id": site["site_id"], "domain": site["domain"], "active": site["active"],
                  "radius_km": site["radius_km"]}
     out = []
+    if today.weekday() in (3, 4):
+        weekend, _ = data.list_events(conn, site["site_id"], today, listing_days=4, when="weekend", limit=40)
+        picks = sorted([e for e in weekend if not e["cancelled"]],
+                       key=lambda e: (not (e.get("image") or {}).get("url"), not e.get("ticket_url"), e["start"] or ""))
+        if len(picks) >= 3:
+            friday = today + timedelta(days=4 - today.weekday())
+            out.append({"subject_type": "roundup", "subject_id": f"weekend:{friday.isoformat()}",
+                        "message": roundup_post(sorted(picks[:5], key=lambda e: e["start"] or ""), site, today),
+                        "link": f"https://{site['domain']}/events?when=weekend",
+                        "image_url": _absolute(site["domain"], next(((e.get("image") or {}).get("url") for e in picks
+                                                                     if (e.get("image") or {}).get("url")), None))})
     for a in data.articles(conn, site_dict, today, limit=5):
-        link = _absolute(site["domain"], a["url"])
-        message = f"{a['headline']}\n\n{_short(a['description'] or a['introduction'], 220)}"
-        out.append({"subject_type": "article", "subject_id": a["id"], "message": message, "link": link,
+        out.append({"subject_type": "article", "subject_id": a["id"], "message": article_post(a, site),
+                    "link": _absolute(site["domain"], a["url"]),
                     "image_url": _absolute(site["domain"], (a.get("image") or {}).get("url"))})
     events, _ = data.list_events(conn, site["site_id"], today + timedelta(days=1), listing_days=9, limit=60)
     ranked = sorted([e for e in events if (e.get("image") or {}).get("url") and not e["cancelled"]],
                     key=lambda e: (not e.get("ticket_url"), not e["time_known"], e["start"] or ""))
     for e in ranked[:10]:
-        place = f" på {e['venue']}" if e["venue"] else ""
-        message = f"{e['title']}\n{_when(e)}{place}.\n\n{_short(e['description'], 200)}".rstrip()
-        out.append({"subject_type": "event", "subject_id": e["id"], "message": message,
+        out.append({"subject_type": "event", "subject_id": e["id"], "message": event_post(e, site, today),
                     "link": _absolute(site["domain"], e["url"]),
                     "image_url": _absolute(site["domain"], (e.get("image") or {}).get("url"))})
     return out
+
+
+def parse_times(text: str) -> list[str]:
+    """"10, 16:30 19" → ["10:00", "16:30", "19:00"] (sorted, unique, at most 12)."""
+    out = set()
+    for part in re.split(r"[,;\s]+", text or ""):
+        m = re.fullmatch(r"(\d{1,2})(?:[:.](\d{2}))?", part.strip())
+        if m and int(m[1]) < 24 and int(m[2] or 0) < 60:
+            out.add(f"{int(m[1]):02d}:{int(m[2] or 0):02d}")
+    return sorted(out)[:12]
+
+
+def _slots(times: str, now: datetime) -> list[datetime]:
+    """The next occurrence of every posting time within 24 hours (Copenhagen time), as aware datetimes."""
+    from .timezones import localize
+    local_now = now.astimezone(localize(datetime(now.year, now.month, now.day, 12), "Europe/Copenhagen").tzinfo)
+    out = []
+    for hhmm in parse_times(times):
+        h, m = map(int, hhmm.split(":"))
+        for add in (0, 1):
+            day = local_now.date() + timedelta(days=add)
+            slot = localize(datetime(day.year, day.month, day.day, h, m), "Europe/Copenhagen")
+            if slot > now and slot - now <= timedelta(hours=24):
+                out.append(slot)
+                break
+    return sorted(out)
 
 
 def _post_key(site_id: str, network: str, cand: dict) -> str:
@@ -252,26 +379,26 @@ def _post_key(site_id: str, network: str, cand: dict) -> str:
 
 
 def _channel_plan(conn: sqlite3.Connection, now: datetime) -> list[tuple[sqlite3.Row, list[dict]]]:
-    """For every channel, the candidates that would be posted today (within the daily limit, never twice)."""
+    """For every channel, one candidate per free posting time in the next 24 hours (never the same thing twice)."""
     today = now.astimezone().date()
-    day_start = iso(datetime.combine(today, datetime.min.time()).astimezone())
     out = []
-    for ch in conn.execute("SELECT c.*, s.domain, s.active, s.radius_km FROM social_channels c JOIN sites s ON "
-                           "s.site_id = c.site_id").fetchall():
-        used = conn.execute("SELECT COUNT(*) FROM social_posts WHERE site_id = ? AND network = ? AND created_at >= ? "
-                            "AND status IN ('queued', 'posted')", (ch["site_id"], ch["network"], day_start)).fetchone()[0]
-        room = max(0, ch["max_posts_per_day"] - used)
+    for ch in conn.execute("SELECT c.*, s.domain, s.active, s.radius_km, s.city, s.name FROM social_channels c JOIN "
+                           "sites s ON s.site_id = c.site_id").fetchall():
+        taken = {r[0] for r in conn.execute("SELECT scheduled_at FROM social_posts WHERE site_id = ? AND network = ? "
+                                            "AND scheduled_at IS NOT NULL", (ch["site_id"], ch["network"]))}
+        free = [s for s in _slots(ch["post_times"], now) if iso(s) not in taken]
         posted = {(r[0], r[1]) for r in conn.execute("SELECT subject_type, subject_id FROM social_posts WHERE "
                                                      "site_id = ? AND network = ?", (ch["site_id"], ch["network"]))}
         chosen = []
-        for cand in compose_for_site(conn, ch, today=today) if room else []:
-            if len(chosen) >= room:
+        for cand in compose_for_site(conn, ch, today=today) if free else []:
+            if len(chosen) >= len(free):
                 break
             if (cand["subject_type"], cand["subject_id"]) in posted:
                 continue
             if ch["network"] == "instagram" and not cand["image_url"]:
                 continue
-            chosen.append({**cand, "network": ch["network"], "key": _post_key(ch["site_id"], ch["network"], cand)})
+            chosen.append({**cand, "network": ch["network"], "key": _post_key(ch["site_id"], ch["network"], cand),
+                           "scheduled_at": iso(free[len(chosen)])})
         out.append((ch, chosen))
     return out
 
@@ -282,7 +409,7 @@ def candidates(conn: sqlite3.Connection, *, now: datetime | None = None) -> list
 
 def plan_posts(conn: sqlite3.Connection, *, actor: str, now: datetime | None = None,
                messages: dict[str, str] | None = None) -> dict[str, Any]:
-    """Queue today's posts for every channel, up to the channel's daily limit; nothing is posted twice.
+    """Queue a post for every free posting time in the next 24 hours; each is sent at its time.
     ``messages`` (from the Social Media agent's AI step) replace the rule-based wording per post key."""
     now = now or utc_now()
     messages = messages or {}
@@ -293,17 +420,18 @@ def plan_posts(conn: sqlite3.Connection, *, actor: str, now: datetime | None = N
         for cand in chosen:
             message = messages.get(cand["key"]) or cand["message"]
             if ch["network"] == "instagram":
-                message = f"{message}\n\nMere på {ch['domain']} (link i bio)"
+                message = f"{message}\n\n🔗 Link i bio – mere på {ch['domain']}"
             cursor = conn.execute(
                 "INSERT INTO social_posts(post_id, site_id, network, subject_type, subject_id, message, link, "
-                "image_url, status, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?) "
-                "ON CONFLICT DO NOTHING", (str(uuid.uuid4()), ch["site_id"], ch["network"], cand["subject_type"],
-                                           cand["subject_id"], message[:2000], cand["link"], cand["image_url"],
-                                           actor, iso(now)))
+                "image_url, status, created_by, created_at, scheduled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, "
+                "?, ?) ON CONFLICT DO NOTHING",
+                (str(uuid.uuid4()), ch["site_id"], ch["network"], cand["subject_type"], cand["subject_id"],
+                 message[:2000], cand["link"], cand["image_url"], actor, iso(now), cand["scheduled_at"]))
             added += cursor.rowcount
         conn.commit()
         queued += added
-        per_channel.append({"site": ch["domain"], "network": ch["network"], "queued": added, "live": bool(ch["live"])})
+        per_channel.append({"site": ch["domain"], "network": ch["network"], "queued": added, "live": bool(ch["live"]),
+                            "times": parse_times(ch["post_times"])})
     return {"queued": queued, "channels": per_channel}
 
 
@@ -314,12 +442,13 @@ def send_due(conn: sqlite3.Connection, *, backup_dir: Path | None, meta: Meta | 
     """Send queued posts of live channels (oldest first, at most MAX_SEND_PER_RUN per run)."""
     now = now or utc_now()
     with transaction(conn):
-        conn.execute("UPDATE social_posts SET status = 'skipped', error = 'ikke sendt inden for 36 timer (kanalen var "
-                     "ikke live)' WHERE status = 'queued' AND created_at < ?", (iso(now - timedelta(hours=36)),))
+        conn.execute("UPDATE social_posts SET status = 'skipped', error = 'tidspunktet er passeret (kanalen var ikke "
+                     "live)' WHERE status = 'queued' AND COALESCE(scheduled_at, created_at) < ?",
+                     (iso(now - timedelta(hours=3)),))
     rows = conn.execute(
         "SELECT p.*, c.account_id FROM social_posts p JOIN social_channels c ON c.site_id = p.site_id AND c.network = "
-        "p.network WHERE p.status = 'queued' AND c.live = 1 ORDER BY p.created_at LIMIT ?",
-        (MAX_SEND_PER_RUN,)).fetchall()
+        "p.network WHERE p.status = 'queued' AND c.live = 1 AND COALESCE(p.scheduled_at, p.created_at) <= ? ORDER BY "
+        "p.scheduled_at LIMIT ?", (iso(now), MAX_SEND_PER_RUN)).fetchall()
     if not rows:
         return {"sent": 0, "failed": 0}
     meta = meta or Meta()
@@ -346,5 +475,5 @@ def send_due(conn: sqlite3.Connection, *, backup_dir: Path | None, meta: Meta | 
 
 def recent_posts(conn: sqlite3.Connection, limit: int = 50) -> list[dict]:
     return [dict(r) for r in conn.execute(
-        "SELECT p.*, s.domain FROM social_posts p JOIN sites s ON s.site_id = p.site_id ORDER BY p.created_at DESC "
-        "LIMIT ?", (limit,))]
+        "SELECT p.*, s.domain FROM social_posts p JOIN sites s ON s.site_id = p.site_id ORDER BY "
+        "COALESCE(p.scheduled_at, p.created_at) DESC LIMIT ?", (limit,))]

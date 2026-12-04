@@ -54,9 +54,11 @@ def _ts(value: str | None) -> float:
 
 
 def resolve_duplicates(conn: sqlite3.Connection, *, actor: str, now: datetime | None = None,
-                       limit: int = 200) -> dict[str, Any]:
+                       limit: int = 200, ai_same: set[int] | None = None) -> dict[str, Any]:
     """Same title (≥85 % similar), same day, same town is already established by the matcher. Merged when the
-    pair is near-identical or shares venue, start time or official page; otherwise kept apart."""
+    pair is near-identical or shares venue, start time or official page; otherwise kept apart. ``ai_same``: pairs the
+    Data Steward's AI step judged to be the same event (only used for pairs the rules would keep apart)."""
+    ai_same = ai_same or set()
     now = now or utc_now()
     store = EventStore(conn)
     merged, kept_apart, examples = 0, 0, []
@@ -81,6 +83,8 @@ def resolve_duplicates(conn: sqlite3.Connection, *, actor: str, now: datetime | 
                 reasons.append("samme officielle side")
             different_time = (a["time_precision"] == b["time_precision"] == "datetime"
                               and a["start_datetime"] != b["start_datetime"])
+            if not reasons and d["candidate_id"] in ai_same and not different_time:
+                reasons.append("AI vurderede, at det er samme event")
             if reasons and not (different_time and "samme officielle side" not in reasons):
                 keep, drop = (a, b) if _keeper_rank(conn, a) >= _keeper_rank(conn, b) else (b, a)
                 store.merge_duplicate(d["candidate_id"], keep=keep["event_id"], actor=actor,
@@ -97,6 +101,19 @@ def resolve_duplicates(conn: sqlite3.Connection, *, actor: str, now: datetime | 
         except EventError:
             continue
     return {"merged": merged, "kept_apart": kept_apart, "examples": examples}
+
+
+def borderline_pairs(conn: sqlite3.Connection, limit: int = 15) -> list[dict]:
+    """Pending pairs the rules would keep apart (no shared venue, time or page, similarity under 92 %)."""
+    out = []
+    for d in conn.execute("SELECT d.candidate_id, d.score, a.canonical_title AS a_title, a.venue_name AS a_venue, "
+                          "a.start_datetime AS a_start, a.description AS a_text, b.canonical_title AS b_title, "
+                          "b.venue_name AS b_venue, b.start_datetime AS b_start, b.description AS b_text FROM "
+                          "duplicate_candidates d JOIN events a ON a.event_id = d.event_id JOIN events b ON "
+                          "b.event_id = d.possible_duplicate_of WHERE d.status = 'pending' AND d.score < ? LIMIT ?",
+                          (SAME_EVENT_SCORE, limit)):
+        out.append({k: (str(v)[:300] if isinstance(v, str) else v) for k, v in dict(d).items()})
+    return out
 
 
 def resolve_proposals(conn: sqlite3.Connection, *, actor: str, now: datetime | None = None,

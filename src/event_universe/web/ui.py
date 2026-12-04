@@ -365,7 +365,7 @@ NAV = [
                   ("Site configuration", "/platform/config", "sliders", None),
                   ("Configuration", "/settings", "settings", None),
                   ("AI til agenterne", "/settings/ai", "agent", None),
-                  ("AI providers", "/settings/providers", "agent", None),
+                  ("AI (avanceret)", "/settings/providers", "agent", None),
                   ("Agent settings", "/settings/agents", "sliders", None), ("System settings", "/settings/system", "lock",
                                                                             None),
                   ("Updates", "/settings/updates", "download", None)]),

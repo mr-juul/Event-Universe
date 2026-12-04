@@ -579,9 +579,16 @@ def sources_watch(env: ToolEnv) -> dict:
 
 
 @tool("steward.duplicates")
-def steward_duplicates(env: ToolEnv) -> dict:
+def steward_duplicates(env: ToolEnv, ai_same: list | None = None) -> dict:
     from .. import autopilot
-    return autopilot.resolve_duplicates(env.conn, actor=_actor(env), now=env.now)
+    same = {int(x) for x in (ai_same or []) if str(x).isdigit()}
+    return autopilot.resolve_duplicates(env.conn, actor=_actor(env), now=env.now, ai_same=same)
+
+
+@tool("steward.borderline")
+def steward_borderline(env: ToolEnv) -> list[dict]:
+    from .. import autopilot
+    return autopilot.borderline_pairs(env.conn)
 
 
 @tool("steward.proposals")

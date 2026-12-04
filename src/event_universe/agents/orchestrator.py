@@ -18,7 +18,7 @@ from .. import audit
 from ..db import iso, transaction, utc_now
 from ..jobs import JobQueue, sanitize_error
 from .editorial import RECOMMENDATION_TO_TYPE, ContentStore
-from .implementations import IMPLEMENTATIONS, AgentContext
+from .implementations import GENERIC_AI, IMPLEMENTATIONS, AgentContext, ai_note
 from .providers import LimitReached, ProviderManager, ProviderPending, ProviderUnavailable, build_provider
 from .provider_registry import ProviderRegistry
 from .registry import AgentRegistry
@@ -421,12 +421,17 @@ class Orchestrator:
         tools = ToolBox(env, definition)
         ctx = AgentContext(definition, {**dict(task), "input": task_input}, tools, manager, now, run_id,
                            approved_over_limit=bool(task_input.get("approved_over_limit")))
+        ctx.owner_ai = bool(self.provider_registry and self.provider_registry.agent_choice(definition.agent_id))
         outcome, error, output = "completed", "", None
         try:
             output = IMPLEMENTATIONS[definition.agent_id](ctx)
             problems = validate(output, definition.output_schema)
             if problems:
                 raise OrchestratorError(f"output violates the agent's schema: {problems[:3]}")
+            if ctx.owner_ai and definition.agent_id in GENERIC_AI:
+                note = ai_note(ctx, output)
+                if note:
+                    output = {**output, "ai_note": note}
         except ProviderPending:
             outcome, error = "waiting", "AI result pending at the provider"
             self._wait(task, run_id, error, now + timedelta(minutes=2), now)

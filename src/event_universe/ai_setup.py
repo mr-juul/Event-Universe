@@ -17,16 +17,29 @@ from .db import iso, transaction, utc_now
 
 ENGINES = {"none": "Ingen AI (regler)", "openai": "OpenAI (din API-nøgle)", "copilot-cli": "GitHub Copilot CLI"}
 APPROVAL = {"openai": "openai-api", "copilot-cli": "copilot-cli"}
-# Agents with an AI step, and what the AI does there. The others are rule-based by design (fetching, placing,
-# deduplicating, rights) and do not get better or cheaper with a language model.
+# Every agent can run locally (rules) or with AI; this is what the AI adds for each one.
 AI_AGENTS = {
     "journalist": "skriver artiklerne ud fra de bekræftede fakta",
     "editor-in-chief": "læser artiklen igennem som en redaktør (kan kun gøre bedømmelsen strengere)",
     "event-enrichment": "skriver en kort, levende tekst til hver eventside ud fra eventets egne oplysninger",
-    "social-media": "skriver opslagene til Facebook og Instagram",
-    "seo": "skriver meta-beskrivelse og titel til Google",
+    "social-media": "skriver fængende opslag til Facebook og Instagram",
+    "seo": "skriver titel og beskrivelse til Google",
+    "event-research": "læser arrangørens side, når reglerne ikke finder titel og dato (skal citere siden ordret)",
+    "data-steward": "afgør tvivlsomme dubletter, som reglerne ville holde adskilt",
+    "editorial-director": "forklarer dagens valg af historier og giver råd",
+    "trend-intelligence": "forklarer trends og foreslår temaer",
+    "image-research": "forklarer billedfundene og giver råd",
+    "image-rights": "forklarer billedbeslutningerne og giver råd",
+    "geo": "forklarer AI-søgeoptimeringen og giver råd",
+    "geo-distribution": "forklarer dækningen og foreslår nye områder",
+    "site-design": "forklarer designtjekket og giver råd",
+    "source-scout": "forklarer kildefundene og foreslår nye steder at lede",
+    "source-watch": "forklarer kildernes sundhed og giver råd",
+    "platform-director": "skriver driftsstatus i klart sprog med råd",
 }
-RECOMMENDED = ("journalist", "editor-in-chief", "event-enrichment", "social-media", "seo")
+# Where AI makes the sites better; the rest explain their work in plain Danish when switched on.
+RECOMMENDED = ("journalist", "editor-in-chief", "event-enrichment", "social-media", "seo", "event-research",
+               "data-steward")
 
 
 class AISetupError(ValueError):
@@ -44,10 +57,10 @@ def load(backup_dir: Path | None = None) -> dict[str, Any]:
     except ValueError:
         data = {}
     return {"engine": data.get("engine", "none"), "openai_api_key": data.get("openai_api_key", ""),
-            "model": data.get("model", "")}
+            "model": data.get("model", ""), "tested": data.get("tested") or {}}
 
 
-def save(backup_dir: Path | None, **values: str) -> None:
+def save(backup_dir: Path | None, **values: Any) -> None:
     data = load(backup_dir)
     data.update({k: v for k, v in values.items() if v is not None})
     path = settings_file(backup_dir)
@@ -123,6 +136,14 @@ def set_agent(conn: sqlite3.Connection, agent_id: str, use_ai: bool, *, actor: s
                      "ON CONFLICT(agent_id) DO UPDATE SET use_ai = excluded.use_ai, updated_by = excluded.updated_by, "
                      "updated_at = excluded.updated_at", (agent_id, int(use_ai), actor, iso(now)))
         audit.record(conn, actor, "ai.agent", "agent", agent_id, {"use_ai": use_ai}, now)
+
+
+def set_all(conn: sqlite3.Connection, use_ai: bool, *, actor: str, recommended_only: bool = False,
+            now: datetime | None = None) -> int:
+    agents = RECOMMENDED if recommended_only else tuple(AI_AGENTS)
+    for agent_id in AI_AGENTS:
+        set_agent(conn, agent_id, use_ai and agent_id in agents, actor=actor, now=now)
+    return len(agents) if use_ai else 0
 
 
 def agent_choices(conn: sqlite3.Connection) -> dict[str, bool]:

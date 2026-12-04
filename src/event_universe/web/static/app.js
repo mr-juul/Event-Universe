@@ -527,10 +527,24 @@
       "<p class=\"af-feed-time\">" + esc(n.sub) + (n.ai ? " \u00b7 bruger AI" : "") + "</p>" +
       "<dl class=\"af-dl\"><dt>Arbejder nu</dt><dd>" + n.run + "</dd><dt>Venter</dt><dd>" + n.wait + "</dd><dt>K\u00f8rsler i dag</dt><dd>" + n.done +
       (n.fail ? " (" + n.fail + " fejl)" : "") + "</dd><dt>Seneste</dt><dd>" + (n.last ? esc(ago(n.last)) + " siden" : "\u2013") + "</dd></dl>" +
-      "<ul class=\"af-feed\">" + jobs + "</ul><p><a class=\"af-link\" href=\"" + esc(n.href) + "\">\u00c5bn " + esc(n.title) + " \u2192</a></p>";
+      "<ul class=\"af-feed\">" + jobs + "</ul>" + aiControls(n) + "<p><a class=\"af-link\" href=\"" + esc(n.href) + "\">\u00c5bn " + esc(n.title) + " \u2192</a></p>";
     panel.hidden = false;
   }
 
+  var admin = stage.getAttribute("data-admin") === "1";
+  function aiControls(n) {
+    if (!n.agent_ai || !n.agent_ai.length) { return ""; }
+    return "<div class=\"af-ai-box\"><div class=\"af-feed-time\">K\u00f8rer som</div>" + n.agent_ai.map(function (a) {
+      var seg = function (val, label, on) {
+        return "<button type=\"submit\" name=\"use_ai\" value=\"" + val + "\" class=\"seg" + (on ? " seg-on" : "") + "\"" +
+          (admin ? "" : " disabled") + ">" + label + "</button>";
+      };
+      return "<form method=\"post\" action=\"/settings/ai\" class=\"af-ai-row\"><input type=\"hidden\" name=\"csrf\" value=\"" + esc(csrf) +
+        "\"><input type=\"hidden\" name=\"action\" value=\"agent\"><input type=\"hidden\" name=\"back\" value=\"/orchestration\">" +
+        "<input type=\"hidden\" name=\"agent_id\" value=\"" + esc(a[0]) + "\"><span>" + esc(a[1]) + "</span><span class=\"seg-group\">" +
+        seg("0", "Lokal", !a[2]) + seg("1", "AI", a[2]) + "</span></form>";
+    }).join("") + "</div>";
+  }
   function point(ev) {
     var r = svg.getBoundingClientRect();
     return { x: vb.x + (ev.clientX - r.left) / r.width * vb.w, y: vb.y + (ev.clientY - r.top) / r.height * vb.h };
@@ -610,4 +624,68 @@
   }
   draw();
   setInterval(refresh, 10000);
+})();
+
+// Orkestrering: swimlanes. Drag a step horizontally to another column (or "Ny etape"); the order is saved at once.
+(function () {
+  "use strict";
+  document.querySelectorAll("[data-wf-lanes]").forEach(function (lanes) {
+    var form = lanes.parentNode.querySelector(".wf-lanes-form");
+    if (!form) { return; }
+    var dragged = null;
+    lanes.addEventListener("dragstart", function (ev) {
+      var step = ev.target.closest("[data-step]");
+      if (!step) { return; }
+      dragged = step; step.classList.add("wf-dragging");
+      ev.dataTransfer.effectAllowed = "move";
+      try { ev.dataTransfer.setData("text/plain", step.getAttribute("data-step")); } catch (e) { /* old browsers */ }
+    });
+    lanes.addEventListener("dragend", function () {
+      if (dragged) { dragged.classList.remove("wf-dragging"); }
+      lanes.querySelectorAll(".wf-over").forEach(function (c) { c.classList.remove("wf-over"); });
+    });
+    lanes.addEventListener("dragover", function (ev) {
+      var col = ev.target.closest("[data-wf-stage]");
+      if (!col || !dragged) { return; }
+      ev.preventDefault();
+      lanes.querySelectorAll(".wf-over").forEach(function (c) { if (c !== col) { c.classList.remove("wf-over"); } });
+      col.classList.add("wf-over");
+    });
+    function save() {
+      var result = [];
+      lanes.querySelectorAll("[data-wf-stage]").forEach(function (c) {
+        var steps = Array.prototype.map.call(c.querySelectorAll("[data-step]"), function (s) { return s.getAttribute("data-step"); });
+        if (steps.length) { result.push(steps); }
+      });
+      form.querySelector("[name=lanes]").value = JSON.stringify(result);
+      lanes.classList.add("wf-saving");
+      form.submit();
+    }
+    function moveTo(step, col) {
+      if (!step || !col || step.parentNode === col) { return false; }
+      col.appendChild(step);
+      save();
+      return true;
+    }
+    // Click a step, then click the column it should go to (works without drag, also on touch screens).
+    var picked = null;
+    lanes.addEventListener("click", function (ev) {
+      var step = ev.target.closest("[data-step]");
+      var col = ev.target.closest("[data-wf-stage]");
+      if (step && step !== picked) {
+        if (picked) { picked.classList.remove("wf-picked"); }
+        picked = step; step.classList.add("wf-picked"); lanes.classList.add("wf-picking");
+        return;
+      }
+      if (picked && col && !moveTo(picked, col)) {
+        picked.classList.remove("wf-picked"); picked = null; lanes.classList.remove("wf-picking");
+      }
+    });
+    lanes.addEventListener("drop", function (ev) {
+      var col = ev.target.closest("[data-wf-stage]");
+      if (!col || !dragged) { return; }
+      ev.preventDefault();
+      moveTo(dragged, col);
+    });
+  });
 })();

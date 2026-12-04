@@ -300,7 +300,7 @@ def _flow_data(conn, st: dict, since: str, today: str, opens: dict) -> dict:
                                "started_at >= ?", (since,)).fetchone()
     numbers = _flow_numbers(conn, st, since, today, opens)
     ai_on = {a for a, on in ai_setup.agent_choices(conn).items() if on}
-    saved = workflow_config.layout(conn)
+    saved: dict = {}  # fixed overview layout (the order is edited in the swimlanes)
     nodes = []
     for node in FLOW_NODES:
         nid, agents = node[0], node[3]
@@ -321,6 +321,7 @@ def _flow_data(conn, st: dict, since: str, today: str, opens: dict) -> dict:
         nodes.append({"id": nid, "title": node[1], "sub": node[2], "x": round(x, 1), "y": round(y, 1), "cls": cls,
                       "run": r, "wait": w, "done": d, "fail": f, "value": value, "label": label, "last": last,
                       "jobs": jobs[:8], "agents": list(agents), "ai": bool(set(agents) & ai_on),
+                      "agent_ai": [[a, AGENT_SHORT.get(a, a), a in ai_on] for a in agents],
                       "href": f"/agents/{agents[0]}" if agents else ("/sources" if nid == "sources" else "/sites")})
     state = {n["id"]: n for n in nodes}
     edges = [[a, b, bool(state[a]["done"] or state[a]["run"]), bool(state[a]["run"] or state[b]["run"])]
@@ -396,7 +397,8 @@ def _flow_svg(data: dict) -> str:
             f'som flow: fra kilder til sites">{"".join(parts)}</svg>')
 
 
-def _flow(conn, st: dict, since: str, today: str, opens: dict, *, editable: bool = False, csrf: str = "") -> str:
+def _flow(conn, st: dict, since: str, today: str, opens: dict, *, admin: bool = False, csrf: str = "") -> str:
+    editable = False  # the overview keeps its fixed layout; the order is changed in the swimlanes below
     data = _flow_data(conn, st, since, today, opens)
     blob = json.dumps(data, ensure_ascii=False, default=str).replace("</", "<\\/")
     tools = ('<div class="af-tools" data-af-tools><button type="button" class="af-btn" data-af="in" title="Zoom ind">'
@@ -410,7 +412,8 @@ def _flow(conn, st: dict, since: str, today: str, opens: dict, *, editable: bool
               'kørt det seneste døgn</span><span><i class="af-l-wait"></i>har opgaver i kø</span><span><i '
               'class="af-l-bad"></i>fejler</span><span><b class="af-ai-key">AI</b> bruger AI</span><span>Prikkerne '
               'viser data, der flyder videre.</span></div>')
-    return (f'{tools}<div class="af-stage" data-af-stage data-editable="{int(editable)}" data-csrf="{h(csrf)}">'
+    return (f'{tools}<div class="af-stage" data-af-stage data-editable="{int(editable)}" data-admin="{int(admin)}" '
+            f'data-csrf="{h(csrf)}">'
             f'{_flow_svg(data)}</div><script type="application/json" id="af-data">{blob}</script>{legend}')
 
 
@@ -497,18 +500,25 @@ def _workflow_editor(req: Request, conn, workers: int) -> str:
     from .. import workflow_config as wc
     from ..agents.orchestrator import AUTOPILOT, PERIODIC, PLANS
     admin = can(req, "admin")
+    drag = ' draggable="true"' if admin else ""
     cards = []
     for wtype in wc.EDITABLE:
         plan = wc.plan_for(conn, wtype)
         lanes = wc.stages(plan)
         info = {s: (t, a, deps) for s, t, a, deps, _ in plan}
         lane_html = "".join(
-            f'<div class="wf-stage"><div class="wf-stage-n">{"Start" if i == 0 else f"Derefter ({i})"}</div>'
-            + "".join(f'<div class="wf-step"><span>{STEP_ICON.get(s, "•")}</span><div><strong>'
+            f'<div class="wf-stage" data-wf-stage><div class="wf-stage-n">{"Start" if i == 0 else f"Derefter ({i})"}'
+            "</div>"
+            + "".join(f'<div class="wf-step" data-step="{h(s)}"{drag}>'
+                      f'<span class="wf-grip" aria-hidden="true">{"⠿" if admin else ""}</span>'
+                      f'<span>{STEP_ICON.get(s, "•")}</span><div><strong>'
                       f'{h(TASK_LABELS.get(info[s][0], s))}</strong><div class="small muted">'
                       f'{h(AGENT_SHORT.get(info[s][1], info[s][1]))}</div></div></div>' for s in stage)
             + ("" if len(stage) == 1 else f'<div class="wf-together">{len(stage)} kører samtidigt</div>')
             + "</div>" for i, stage in enumerate(lanes))
+        if admin:
+            lane_html += ('<div class="wf-stage wf-new" data-wf-stage><div class="wf-stage-n">Ny etape</div>'
+                          '<div class="wf-drop-hint">Træk et trin hertil</div></div>')
         form = ""
         if admin:
             required = wc.REQUIRED.get(wtype, {})
@@ -526,7 +536,7 @@ def _workflow_editor(req: Request, conn, workers: int) -> str:
                                  f'{" disabled" if must else ""}>{h(TASK_LABELS.get(info[other][0], other))}</label>'
                                  + (f'<input type="hidden" name="dep:{h(s)}" value="{h(other)}">' if must else ""))
                 rows.append(f'<tr><th>{h(TASK_LABELS.get(info[s][0], s))}</th><td>{"".join(boxes)}</td></tr>')
-            form = ('<details class="wf-edit"><summary>Ret rækkefølgen</summary>'
+            form = ('<details class="wf-edit"><summary>Avanceret: vælg præcis hvad hvert trin venter på</summary>'
                     + ui.post_form(req, "/orchestration/workflow",
                                    f'<input type="hidden" name="workflow" value="{wtype}"><table class="wf-matrix">'
                                    f'<thead><tr><th>Trin</th><th>… venter på</th></tr></thead><tbody>{"".join(rows)}'
@@ -536,7 +546,13 @@ def _workflow_editor(req: Request, conn, workers: int) -> str:
                                                value="save") + " "
                                    + ui.button("Standard", small=True, name="action", value="reset"), cls="")
                     + "</details>")
-        cards.append(ui.card(wc.TITLES.get(wtype, wtype), f'<div class="wf-lanes">{lane_html}</div>{form}'))
+        lanes_form = (ui.post_form(req, "/orchestration/lanes", f'<input type="hidden" name="workflow" value="{wtype}">'
+                                   '<input type="hidden" name="lanes" value="">', cls="wf-lanes-form") if admin else "")
+        hint = ('<p class="small muted">Træk trinene vandret mellem kolonnerne (eller klik på et trin og derefter på '
+                "kolonnen). Trin i samme kolonne kører samtidigt; hver kolonne venter på kolonnen før.</p>"
+                if admin else "")
+        cards.append(ui.card(wc.TITLES.get(wtype, wtype), hint + f'<div class="wf-lanes" data-wf-lanes>{lane_html}'
+                             f'</div>{lanes_form}{form}'))
     periodic_rows = []
     for wtype, _, _, hours, enabled in wc.periodic(conn, PERIODIC + AUTOPILOT):
         agent = PLANS[wtype][0][2]
@@ -591,6 +607,17 @@ def orchestration_post(req: Request) -> Response:
     target = req.params["target"]
 
     def run() -> str:
+        if target == "lanes":
+            wtype = req.field("workflow", limit=40)
+            try:
+                lanes = json.loads(req.field("lanes", limit=4000))
+                lanes = [[str(x) for x in lane] for lane in lanes if isinstance(lane, list)]
+            except (ValueError, TypeError):
+                raise ValueError("Ugyldig rækkefølge") from None
+            result = wc.set_lanes(s.conn, wtype, lanes, actor=actor(req), now=s.clock())
+            together = [len(x) for x in result if len(x) > 1]
+            return (f"Gemt: {len(result)} etaper" + (f", {sum(together)} trin kører samtidigt" if together else "")
+                    + ". Nye opgaver følger den nye rækkefølge.")
         if target == "workflow":
             wtype = req.field("workflow", limit=40)
             if req.field("action", limit=10) == "reset":
@@ -730,6 +757,9 @@ def orchestration(req: Request) -> Response:
                     f'{ui.num(a.get("completed") or 0)} ok' + (f' · <span class="bad">{ui.num(a["failed"])} fejl</span>'
                                                                if a.get("failed") else "")]
                    for a in s.agents()]
+    from .. import ai_setup
+    ai_engine = ai_setup.load(s.settings.backup_dir)["engine"]
+    ai_label = {"none": "Lokal", "openai": "OpenAI", "copilot-cli": "Copilot"}[ai_engine]
     runs_24h = conn.execute("SELECT COUNT(*) FROM agent_runs WHERE started_at >= ?", (since,)).fetchone()[0]
     waiting_human = sum(open_items.values())
     kpis = "".join(
@@ -741,12 +771,13 @@ def orchestration(req: Request) -> Response:
             (ui.num(st["placed"]), "events på sitene", ""),
             (ui.num(content.get("approved", 0)), "artikler klar", ""),
             (ui.num(waiting_human), "venter på dig", "af-kpi-ok" if not waiting_human else "af-kpi-warn"),
-            ("Til" if pilot else "Fra", "autopilot", "af-kpi-ok" if pilot else "af-kpi-warn")))
+            ("Til" if pilot else "Fra", "autopilot", "af-kpi-ok" if pilot else "af-kpi-warn"),
+            (f'<a href="/settings/ai">{h(ai_label)}</a>', "AI · klik for at ændre", "af-kpi-ok" if ai_engine != "none" else "")))
     admin = can(req, "admin")
     canvas = (f'<section class="af-canvas" data-live-refresh="/orchestration/state" aria-label="Live flow">'
               f'<div class="af-top"><div class="af-kpis">{kpis}</div><span class="af-live"><i></i>LIVE · opdateres '
               f'hvert 10. sekund</span></div><div class="af-body"><div class="af-graph">'
-              f'{_flow(conn, st, since, today, open_items, editable=admin, csrf=req.session.csrf_token if req.session else "")}'
+              f'{_flow(conn, st, since, today, open_items, admin=admin, csrf=req.session.csrf_token if req.session else "")}'
               f'</div><aside class="af-side"><div class="af-panel" data-af-panel hidden></div><h3>Seneste aktivitet</h3>'
               f'<div data-af-feed>{_feed(conn, now)}</div></aside></div></section>')
     body = (ui.page_head("Orkestrering", eyebrow="AGENT OPERATIONS", text=(

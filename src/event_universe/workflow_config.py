@@ -108,6 +108,35 @@ def set_dependencies(conn: sqlite3.Connection, workflow_type: str, deps: dict[st
     return stages(plan_for(conn, workflow_type))
 
 
+def set_lanes(conn: sqlite3.Connection, workflow_type: str, lanes: list[list[str]], *, actor: str,
+              now: datetime | None = None) -> list[list[str]]:
+    """Swimlane editing: the steps are placed in columns from left to right. Every step waits for the column before
+    it, so steps in the same column start together."""
+    base = [s for s, *_ in _plans()[workflow_type]] if workflow_type in EDITABLE else []
+    if not base:
+        raise WorkflowConfigError("den arbejdsgang kan ikke ændres")
+    lanes = [[s for s in lane if s in base] for lane in lanes]
+    lanes = [lane for lane in lanes if lane]
+    placed = [s for lane in lanes for s in lane]
+    if sorted(placed) != sorted(base):
+        raise WorkflowConfigError("alle trin skal stå i en kolonne præcis én gang")
+    column = {s: i for i, lane in enumerate(lanes) for s in lane}
+    required = REQUIRED.get(workflow_type, {})
+    for step, needs in required.items():
+        for need in needs:
+            if column[need] >= column[step]:
+                raise WorkflowConfigError(f"‘{_label(step)}’ skal stå til højre for ‘{_label(need)}’ "
+                                          "(den bruger resultatet)")
+    deps = {s: sorted(set(lanes[column[s] - 1] if column[s] else []) | required.get(s, set())) for s in base}
+    return set_dependencies(conn, workflow_type, deps, actor=actor, now=now)
+
+
+def _label(step: str) -> str:
+    return {"research": "Research", "draft": "Udkast", "images": "Billeder", "seo": "SEO", "geo": "GEO",
+            "review": "Chefredaktør", "verify": "Verificering", "enrich": "Berigelse", "assess": "Vurdering",
+            "scan": "Trends", "select": "Valg af historier"}.get(step, step)
+
+
 def reset(conn: sqlite3.Connection, workflow_type: str, *, actor: str) -> None:
     with transaction(conn):
         conn.execute("DELETE FROM workflow_step_overrides WHERE workflow_type = ?", (workflow_type,))

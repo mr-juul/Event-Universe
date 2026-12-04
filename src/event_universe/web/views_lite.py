@@ -86,12 +86,19 @@ def _editorial_card(s) -> str:
     return ui.card("Redaktionelt", kv, actions='<a class="btn sm primary" href="/studio">Editorial Studio</a>')
 
 
-def _facebook_card() -> str:
-    kv = ui.kv([("Klar til publicering", NOT_CONNECTED), ("Planlagte opslag", NOT_CONNECTED),
-                ("Fejlede opslag", NOT_CONNECTED)])
-    return ui.card("Facebook", kv + f'<p class="small muted">Ingen Facebook-integration er konfigureret. '
-                                    f'Der vises ingen tal, før den er tilsluttet.</p>',
-                   actions=f'<span class="small muted">{NOT_CONNECTED}</span>')
+def _facebook_card(s) -> str:
+    from .. import social
+    channels = social.channels(s.conn)
+    if not channels:
+        return ui.card("Sociale medier", '<p>Ingen Facebook-side eller Instagram-konto er forbundet endnu.</p>',
+                       actions='<a class="btn sm primary" href="/settings/social">Forbind</a>')
+    counts = {r[0]: r[1] for r in s.conn.execute("SELECT status, COUNT(*) FROM social_posts GROUP BY status")}
+    nxt = s.conn.execute("SELECT MIN(scheduled_at) FROM social_posts WHERE status = 'queued'").fetchone()[0]
+    kv = ui.kv([("Kanaler", ", ".join(f'{c["network"].title()} ({"live" if c["live"] else "kun forslag"})'
+                                      for c in channels)),
+                ("Næste opslag", ui.fmt_time(nxt) if nxt else "–"), ("Sendt", ui.num(counts.get("posted", 0))),
+                ("Fejlede", ui.num(counts.get("failed", 0)))])
+    return ui.card("Sociale medier", kv, actions='<a class="btn sm" href="/settings/social">Åbn</a>')
 
 
 def _performance_card() -> str:
@@ -108,8 +115,17 @@ def lite_dashboard(req: Request) -> Response:
                         text="Drift af sites, agenter, redaktion og kanaler på én side. "
                              "Advanced Control Center har de tekniske værktøjer.",
                         actions='<a class="btn" href="/advanced">Advanced Control Center</a>')
-    body = (head
+    from .. import ai_setup
+    engine = ai_setup.load(s.settings.backup_dir)["engine"]
+    choices = ai_setup.agent_choices(s.conn)
+    ai_bar = ('<div class="notice section-gap ai-bar">' + ui.icon("agent")
+              + (f'<span><strong>AI: {h(ai_setup.ENGINES[engine])}</strong> · {sum(choices.values())} af '
+                 f'{len(ai_setup.AI_AGENTS)} agenter bruger AI. <a href="/settings/ai">Ret AI-indstillinger</a></span>'
+                 if engine != "none" else
+                 '<span><strong>Agenterne kører lokalt (uden AI).</strong> Vil du have bedre tekster og opslag? '
+                 '<a class="btn sm primary" href="/settings/ai">Tilføj AI</a></span>') + "</div>")
+    body = (head + ai_bar
             + '<div class="section-gap">' + _sites_card(req, s, today) + "</div>"
             + '<div class="grid cols-2 section-gap">' + _agent_card(req, s, now) + _editorial_card(s) + "</div>"
-            + '<div class="grid cols-2 section-gap">' + _facebook_card() + _performance_card() + "</div>")
+            + '<div class="grid cols-2 section-gap">' + _facebook_card(s) + _performance_card() + "</div>")
     return render(req, "Lite Dashboard", body)

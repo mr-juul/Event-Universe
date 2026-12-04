@@ -92,13 +92,20 @@ Shadow Mode gælder fortsat agenternes eksterne handlinger; et site, der er sat 
 
 ## AI og orkestrering
 
-- **AI til agenterne** (Platform → AI til agenterne): vælg OpenAI (indsæt din API-nøgle) eller GitHub Copilot CLI
-  (`winget install GitHub.Copilot`, kør `copilot` og `/login`), sæt budget, og slå AI til/fra pr. agent: journalist,
-  chefredaktør, eventtekster, SoMe-opslag og SEO. Nøglen gemmes i `~/.event-universe/.ai.json`, aldrig i databasen.
-  Er AI utilgængelig eller budgettet brugt, bruger agenterne reglerne – sitene stopper aldrig.
-- **Orkestrering:** træk boksene rundt (gemmes), zoom med scroll eller knapperne, klik på en agent for at se hvem der
-  arbejder lige nu. Under *Arbejdsgange* vælger du, hvilke trin der venter på hvilke (trin med samme ventetid kører
-  samtidigt), hvor ofte de faste kørsler kører, og hvor mange agenter der må arbejde samtidigt.
+- **AI til agenterne** (knappen *Tilføj AI* på forsiden, eller Platform → AI til agenterne) – tre trin:
+  1. Forbind OpenAI (indsæt API-nøglen) eller GitHub Copilot (`winget install GitHub.Copilot`, kør `copilot` og
+     `/login`, klik *Forbind Copilot*). Forbindelsen testes automatisk.
+  2. Se testresultatet.
+  3. Vælg **Lokal** (faste regler, gratis) eller **AI** for hver af de 17 agenter – eller klik *Anbefalet*,
+     *Alle på AI* eller *Alle lokale*. Det kan også skiftes direkte i agentpanelet på *Orkestrering*.
+
+  Nøglen gemmes i `~/.event-universe/.ai.json`, aldrig i databasen. Er AI utilgængelig eller budgettet brugt, bruger
+  agenterne reglerne – sitene stopper aldrig.
+- **Orkestrering:** grafen viser hvem der arbejder lige nu (zoom med scroll eller knapperne, klik på en agent).
+  Under *Arbejdsgange* står hvert flow som swimlanes: træk et trin vandret til en anden kolonne (eller klik på trinnet
+  og derefter på kolonnen). Trin i samme kolonne kører samtidigt, og hver kolonne venter på den før. Trin, der bruger
+  et andet trins resultat, kan ikke flyttes foran det. Her vælger du også, hvor ofte de faste kørsler kører, og hvor
+  mange agenter der må arbejde samtidigt.
 
 ## Autopilot – sitene kører uden et menneske
 
@@ -115,7 +122,10 @@ der før ventede i Review-køen:
   arrangørens/stedets eget promoveringsbillede til netop det event, krediteret, indtil to måneder efter eventet.
   Det er ejerens juridiske beslutning; slå det fra under *Orkestrering*, og fjern et billede, hvis nogen beder om det.
 - **SoMe-agenten** skriver opslag til Facebook og Instagram. Forbind under *Indstillinger → Sociale medier*
-  (Meta-app + nøgle; guiden viser hvordan), vælg side pr. site og slå "Start opslag" til pr. kanal.
+  (Meta-app + nøgle; guiden viser hvordan), vælg side pr. site, skriv tidspunkterne (fx `10, 16, 19`, dansk tid) og
+  slå "Start opslag" til pr. kanal. Der sendes ét opslag pr. tidspunkt: varierede åbninger, en teaser fra
+  arrangørens egen tekst, dag/sted og en opfordring til at klikke – og torsdag/fredag et "Weekendens bedste"-opslag.
+  Med AI slået til for SoMe-agenten skriver AI'en opslagene (kun ud fra eventets fakta).
 - **Review-køen tømmes af sig selv:** rettelser fra kilder og agenter bruges med det samme, stedernes positioner
   godtages, og usikre fakta lukkes (eventet vises stadig – det er et overblik, ikke et faktatjek). Artikler, der kun
   blev holdt tilbage for stil, udgives; kun artikler med forkert dato, tid, sted eller citat udgives aldrig.
