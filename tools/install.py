@@ -94,7 +94,33 @@ def create_shortcut() -> Path | None:
     return fallback
 
 
+def download_newest(argv: list[str]) -> int | None:
+    """Fetch the newest version from GitHub into this folder (var/ and .env are kept). When files changed, the
+    installer is started again on the new code and its exit code returned; None means: carry on here."""
+    from event_universe import update
+    print("[0/3] Henter nyeste version fra GitHub ...")
+    database = Path(os.environ.get("EVENT_UNIVERSE_DB") or ROOT / "var" / "event_universe.sqlite3")
+    try:
+        result = update.install(root=ROOT, database=database if database.is_file() else None,
+                                backups=ROOT / "var" / "backups", run_installer=False)
+    except update.UpdateError as exc:
+        print(f"  ADVARSEL: {exc} Fortsaetter med filerne i mappen.")
+        print()
+        return None
+    commit = result["commit"]
+    if not result["updated"]:
+        print(f"  OK: nyeste version er allerede her ({commit['sha'][:7]})")
+        print()
+        return None
+    print(f"  OK: opdateret til {commit['sha'][:7]} ({result['files']} filer)")
+    print()
+    return subprocess.call([sys.executable, str(ROOT / "tools" / "install.py"), *argv, "--no-download"], cwd=ROOT)
+
+
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):  # Danish messages never crash an old console code page
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     parser = argparse.ArgumentParser(description="Install Event Universe on this machine.")
     parser.add_argument("--username", help="administrator user name (default: ask, suggest 'admin')")
     parser.add_argument("--password-stdin", action="store_true", help="read the password from standard input")
@@ -102,12 +128,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-start", action="store_true")
     parser.add_argument("--update", action="store_true",
                         help="only update the database, house style and automatic runs (used by the Updates page)")
+    parser.add_argument("--no-download", action="store_true", help="do not fetch the newest version from GitHub")
     args = parser.parse_args(argv)
     interactive = not args.password_stdin and not args.update
 
     print(f"  Mappe:  {ROOT}")
     print(f"  Python: {sys.version.split()[0]}")
     print()
+    if not args.update and not args.no_download:
+        restarted = download_newest(argv if argv is not None else sys.argv[1:])
+        if restarted is not None:
+            return restarted
     print("[1/3] Opretter / opdaterer databasen ...")
     try:
         migrated = cli("migrate", "apply")  # also when automatic migration is switched off (backs up first)
