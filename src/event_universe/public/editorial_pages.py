@@ -118,6 +118,7 @@ def home(eng, conn, ctx, today: date, preview: bool):
         sections.append(_band(ed.collection("Ugens udvalgte", picks, kicker="Denne uge", layout="spotlight",
                                             city=city, more_link=("Hele ugen", "/events?when=week"), size="display"),
                               "ed-section--tight"))
+        sections.append(_band(ads_mod.slot(eng.ads(ctx, preview), "home", "after_spotlight"), "ed-section--tight"))
         # 4. the largest category as a poster rail on an ink band
         cats = data.categories(conn, site.site_id, today, days)
         if cats:
@@ -135,6 +136,7 @@ def home(eng, conn, ctx, today: date, preview: bool):
                 + (f'<div class="ed-split-aside">{ed.article_list(rest)}</div>' if rest else "") + "</div>")
         sections.append(_band(ed.section_head("Seneste artikler", kicker="Redaktionen", size="display",
                                               more_link=("Alle artikler", "/articles")) + body))
+        sections.append(_band(ads_mod.slot(eng.ads(ctx, preview), "home", "after_articles"), "ed-section--tight"))
     if f["event_calendar"]:
         # 6. categories on the accent band
         if f["category_filters"] and cats:
@@ -256,9 +258,12 @@ def event(eng, conn, ctx, event_id: str, slug: str | None, today: date, preview:
     practical = ed.event_practical(ev, city=city, note="Kilde: arrangørens officielle side. Tjek altid detaljerne "
                                                        "der, før du tager afsted.")
     main = hero + _band(f'<div class="ed-grid ed-split ed-split--aside-first"><div class="ed-split-aside"><div '
-                        f'class="ed-sticky">{practical}</div></div><div class="ed-split-main ed-stack">{body}</div>'
-                        "</div>")
+                        f'class="ed-sticky">{practical}</div></div><div class="ed-split-main ed-stack">{body}'
+                        + ads_mod.slot(eng.ads(ctx, preview), "event", "after_body") + "</div></div>")
     related = data.related(conn, site.site_id, ev, today, limit=8)
+    before_related = ads_mod.slot(eng.ads(ctx, preview), "event", "before_related")
+    if before_related:
+        main += _band(before_related, "ed-section--tight")
     if related:
         main += _band(ed.collection(f"Mere i {ev['category']}" if ev.get("category") else "Relaterede events",
                                     related, kicker="Det kunne også være noget", layout="rail", card="poster",

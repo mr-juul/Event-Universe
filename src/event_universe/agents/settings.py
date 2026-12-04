@@ -35,7 +35,8 @@ DEFAULTS: dict[str, Any] = {
     "upcoming_window_days": 45,
     "trend_window_days": 14,
     # Editorial planning (Phase 8.3): 1 lets the scheduled planner commission approved trend briefs within the
-    # weekly selection cap; 0 leaves them for an editor in Editorial Studio.
+    # weekly selection cap; 0 leaves them for an editor in Editorial Studio. Off in code; the owner's installer
+    # switches it on (tools/install.py), since the owner asked for an editorial line that runs by itself.
     "auto_commission_briefs": 0,
     # Operations (Phase 8.4), both off until the owner approves them for the real database: 1 classifies interrupted
     # tasks (resume / investigate / fail) instead of re-planning them blindly; 1 pauses work when a quota is reached.

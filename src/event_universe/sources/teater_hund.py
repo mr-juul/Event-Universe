@@ -190,7 +190,8 @@ def parse_event_page(url: str, html: str) -> SourceEvent:
         source_id="teater-hund", external_id=urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1], title=title,
         start_datetime=local_start(date.fromisoformat(period[0]), clock),
         end_datetime=period[1] if period[1] != period[0] else None,
-        venue_name=venue, official_event_url=url, source_url=url, organizer_name="Teater Hund & Co.",
+        venue_name=venue, city="København Ø" if venue and "Krudttønden" in venue else None,
+        official_event_url=url, source_url=url, organizer_name="Teater Hund & Co.",
         category="teater", subcategory="familie" if family else None,
         status="cancelled" if cancelled else "scheduled", raw=raw)
 

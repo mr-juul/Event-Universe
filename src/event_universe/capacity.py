@@ -91,7 +91,8 @@ REASONS = {
     "max_task_attempts": "a transient error gets two more chances; deterministic errors are not retried",
     "retry_backoff_seconds": "wait before a retry, multiplied by the attempt number",
     "task_lease_seconds": "a task held longer than this is treated as interrupted (crash detection)",
-    "max_concurrent_tasks": "one worker under the single-instance lock: SQLite has one writer",
+    "max_concurrent_tasks": "agent tasks running at the same time, each worker on its own connection (SQLite WAL); "
+                            "agents mostly wait for web pages or an AI provider",
     "max_selected_opportunities_per_week": "editorial cap on stories selected per week (central articles)",
     "quota_pipeline_runs_per_day": "workflows that do work per 24 h (intakes, daily runs, productions)",
     "quota_research_tasks_per_day": "event verifications and story research per 24 h (web reads)",

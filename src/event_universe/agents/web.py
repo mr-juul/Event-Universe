@@ -10,6 +10,7 @@ import hashlib
 import ipaddress
 import json
 import socket
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -171,6 +172,7 @@ class PageReader:
         self.requests = 0
         self._robots: dict[str, RobotFileParser] = {}
         self._last: dict[str, float] = {}
+        self._throttle_lock = threading.Lock()
 
     def check_url(self, url: str) -> str:
         try:
@@ -197,12 +199,15 @@ class PageReader:
         return host
 
     def _throttle(self, host: str) -> None:
-        last = self._last.get(host)
-        if last is not None:
-            wait = self.min_interval - (time.monotonic() - last)
-            if wait > 0:
-                self.sleep(wait)
-        self._last[host] = time.monotonic()
+        """At most one request per host every ``min_interval`` seconds, also when several agent workers share this
+        reader: each caller reserves its own slot under the lock and waits outside it."""
+        with self._throttle_lock:
+            now = time.monotonic()
+            slot = max(now, self._last[host] + self.min_interval) if host in self._last else now
+            self._last[host] = slot
+        wait = slot - time.monotonic()
+        if wait > 0:
+            self.sleep(wait)
 
     def _get(self, url: str, accept: str) -> tuple[int, str, bytes, str]:
         host = self.check_url(url)

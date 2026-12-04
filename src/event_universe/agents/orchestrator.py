@@ -173,8 +173,8 @@ class Orchestrator:
                 return {}, "event no longer exists"
             if event["event_status"] == "cancelled":
                 return {}, "event is cancelled"
-            if event["start_date"] < now.date().isoformat():
-                return {}, "event is in the past"
+            if max(event["start_date"], (event["end_datetime"] or "")[:10]) < now.date().isoformat():
+                return {}, "event is in the past"  # a running season or exhibition is still current
             if not self.conn.execute("SELECT 1 FROM event_site_links WHERE event_id = ? AND active = 1",
                                      (subject_id,)).fetchone():
                 return {}, "event is not inside any active site"
@@ -313,6 +313,52 @@ class Orchestrator:
             summary["tasks"].append({"task_id": task["task_id"], "agent": task["agent_id"],
                                      "type": task["task_type"], "outcome": outcome})
         summary["limit_reached"] = summary["executed"] >= limit
+        return summary
+
+    def run_parallel(self, workers: int, *, max_tasks: int | None = None, now: datetime | None = None
+                     ) -> dict[str, Any]:
+        """Several workers take tasks at the same time, each on its own database connection (SQLite in WAL mode
+        with BEGIN IMMEDIATE serialises the short writes; agents mostly wait for web pages or an AI provider).
+        Dependencies still hold: a task is only claimable once the tasks it depends on are completed, and no more
+        than ``max_concurrent_tasks`` are ever leased at once. In-memory databases run on one worker."""
+        path = self.conn.execute("PRAGMA database_list").fetchone()[2]
+        if workers <= 1 or not path:
+            return self.run(max_tasks=max_tasks, now=now)
+        import threading
+        from ..db import connect
+        limit = int(max_tasks if max_tasks is not None else self.settings.get("max_tasks_per_batch"))
+        share = -(-limit // workers)
+        results: list[dict] = []
+        errors: list[BaseException] = []
+
+        def work(index: int) -> None:
+            conn = connect(path)
+            try:
+                worker = Orchestrator(conn, env=self.env, clock=self.clock, worker_id=f"{self.worker_id}#{index}",
+                                      page_reader=self.page_reader)  # one shared reader: per-host pauses hold
+                results.append(worker.run(max_tasks=share, now=now))
+            except BaseException as exc:  # noqa: BLE001 - reported below, the other workers finish their tasks
+                errors.append(exc)
+            finally:
+                conn.close()
+
+        threads = [threading.Thread(target=work, args=(i,), name=f"agent-worker-{i}") for i in range(workers)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        if errors and not results:
+            raise errors[0]
+        summary: dict[str, Any] = {"maintenance": {}, "executed": 0, "outcomes": {}, "tasks": [],
+                                   "workers": workers}
+        for r in results:
+            summary["executed"] += r["executed"]
+            summary["tasks"] += r["tasks"]
+            for key, value in r["outcomes"].items():
+                summary["outcomes"][key] = summary["outcomes"].get(key, 0) + value
+        summary["limit_reached"] = summary["executed"] >= limit
+        if errors:
+            summary["worker_errors"] = [str(e)[:200] for e in errors]
         return summary
 
     # -- execution ------------------------------------------------------------------------------------------
@@ -696,7 +742,7 @@ class Orchestrator:
         daily = self.ensure_daily(now_dt)
         periodic = self.ensure_periodic(now_dt)
         expired = ResearchService(self.conn).expire(now_dt)
-        result = self.run(now=now)
+        result = self.run_parallel(int(self.settings.get("max_concurrent_tasks")), now=now)
         return {"notifications": notifications, "daily_workflows": len(daily), "periodic_workflows": len(periodic),
                 "research_expired": expired, **{k: v for k, v in result.items() if k != "tasks"}}
 

@@ -39,6 +39,9 @@ def ingest_handler(conn: sqlite3.Connection, fetchers: FetcherFactory,
         if summary.status == "failed":
             # Raising lets the job queue retry with backoff; the run row keeps the details.
             raise RuntimeError(f"ingestion of {source_id} failed: {summary.errors[:3]}")
+        # New events known only by their town reach their sites now, not at the next geography run.
+        from .placement import place_by_town
+        result["placed_by_town"] = place_by_town(conn)["linked"]
         return result
 
     return handle

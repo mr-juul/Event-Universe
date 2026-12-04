@@ -8,6 +8,8 @@ from .auth import has_role
 from .http import HTTPError, Request, Response
 from .services import ControlCenter, ServiceError
 
+OPTIONAL_REVIEW_KINDS = ("venue", "low_confidence", "ticket")
+
 
 def cc(req: Request) -> ControlCenter:
     return req.services
@@ -23,7 +25,9 @@ def actor(req: Request) -> str:
 
 def render(req: Request, title: str, body: str, crumbs: tuple = ()) -> Response:
     services = cc(req)
-    counts = {"reviews": len(services.review_queue()),
+    # The menu counts what needs a person; optional quality work (venue coordinates, facts an agent could not
+    # confirm, ticket links found by agents) never keeps an event off a site and is not counted.
+    counts = {"reviews": sum(1 for i in services.review_queue() if i["kind"] not in OPTIONAL_REVIEW_KINDS),
               "exceptions": services.scalar("SELECT COUNT(*) FROM site_exceptions WHERE status IN ('requested', "
                                             "'awaiting_review', 'under_review', 'escalated')"),
               "inbox": services.scalar("SELECT COUNT(*) FROM contact_messages WHERE status = 'new'")}

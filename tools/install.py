@@ -154,6 +154,9 @@ def main(argv: list[str] | None = None) -> int:
         cli("agents", "schedule", "--minutes", "30")
         cli("schedule", "ensure-defaults")
         cli("pipeline", "schedules")
+        # The owner's choice: planned guides go into production by themselves (only with enough verified events).
+        cli("limits", "set", "auto_commission_briefs", "1")
+        cli("limits", "set", "max_concurrent_tasks", "4")  # four agents work at the same time
     except RuntimeError as exc:
         print(f"  ADVARSEL: husstil/agenter/koersler ikke sat op ({exc}); proev igen med INSTALLER.cmd")
     else:

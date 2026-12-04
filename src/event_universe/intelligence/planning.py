@@ -385,17 +385,35 @@ class Planner:
                                                            (*params, limit))]
 
 
+def _verified_events(conn: sqlite3.Connection, event_ids: list[str]) -> int:
+    count = 0
+    for event_id in event_ids:
+        row = conn.execute("SELECT findings_json FROM research WHERE subject_key = ? AND status = 'current' ORDER BY "
+                           "created_at DESC LIMIT 1", (f"event:{event_id}",)).fetchone()
+        try:
+            if row and json.loads(row[0])[0].get("verification") in ("verified", "partially_verified"):
+                count += 1
+        except (ValueError, IndexError, AttributeError):
+            continue
+    return count
+
+
 def auto_commission(conn: sqlite3.Connection, *, cap: int, actor: str, orchestrator=None,
                     clock=utc_now) -> list[str]:
-    """Commission the highest-priority approved briefs from findings within the weekly selection cap."""
+    """Commission the highest-priority approved briefs from findings within the weekly selection cap. A guide is
+    only started when enough of its events are verified for the journalist to write a real guide (three; one for an
+    article about a single event); the others wait for research and are tried again at the next planning run."""
     since = iso(clock() - timedelta(days=7))
     used = conn.execute("SELECT COUNT(*) FROM opportunities WHERE status IN ('selected', 'covered') AND updated_at >= ?",
                         (since,)).fetchone()[0]
     planner, started = Planner(conn, clock=clock), []
-    for row in conn.execute("SELECT brief_id FROM editorial_briefs WHERE status = 'approved' AND opportunity_id IS NULL "
-                            "ORDER BY priority DESC").fetchall():
+    for row in conn.execute("SELECT brief_id, content_type, event_ids_json FROM editorial_briefs WHERE status = "
+                            "'approved' AND opportunity_id IS NULL ORDER BY priority DESC").fetchall():
         if used >= cap:
             break
+        needed = 1 if row[1] == "event_article" else 3
+        if _verified_events(conn, json.loads(row[2] or "[]")) < needed:
+            continue
         if planner.commission(row[0], actor=actor, orchestrator=orchestrator)["status"] == "in_production":
             started.append(row[0])
             used += 1

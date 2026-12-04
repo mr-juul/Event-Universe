@@ -123,6 +123,37 @@ def _where(bundle: dict) -> str:
     return venue or city or ""
 
 
+_NOUNS = (("koncert", "koncerter"), ("musik", "koncerter"), ("sport", "sportsbegivenheder"),
+          ("famil", "oplevelser for hele familien"), ("børn", "oplevelser for børn"), ("teater", "forestillinger"),
+          ("scene", "forestillinger"), ("jul", "juleoplevelser"), ("udstilling", "udstillinger"),
+          ("kunst", "udstillinger"), ("festival", "festivaler"), ("marked", "markeder"), ("mad", "madoplevelser"),
+          ("foredrag", "foredrag"))
+
+
+def _headline(content_type: str, label: str, theme: str, bundles: list[dict], first: date, last: date,
+              variant: int) -> str:
+    """A reader's headline from the verified facts only: how many of what, where and when."""
+    noun = next((n for key, n in _NOUNS if key in normalize_text(theme or "")), "arrangementer")
+    cities = [b["city"]["value"] for b in bundles if "city" in b]
+    city = max(set(cities), key=cities.count).split(" ")[0] if cities else ""
+    if first == last:
+        span = da_date(first)
+    elif first.month == last.month:
+        span = f"{first.day}.–{last.day}. {MONTHS_DA[last.month - 1]}"
+    else:
+        span = f"{da_date(first, weekday=False)} – {da_date(last, weekday=False)}"
+    place = f" i {city}" if city else ""
+    count = len(bundles)
+    if content_type == "weekend_guide":
+        return f"Weekenden{place}: {count} {noun} {span}" if variant == 0 else \
+            f"{count} {noun}{place} i weekenden {span}"
+    if content_type == "weekly_roundup":
+        return f"Ugen{place}: {count} {noun} {span}" if variant == 0 else f"{count} {noun}{place} {span}"
+    if content_type in ("venue_feature", "artist_feature"):
+        return f"{label}: {count} {noun} {span}" if variant == 0 else f"{label} {span}: {count} {noun}"
+    return f"{count} {noun}{place} {span}" if variant == 0 else f"{span[0].upper()}{span[1:]}: {count} {noun}{place}"
+
+
 def compose(content_type: str, bundles: list[dict], *, theme: str = "", variant: int = 0,
             related: list[dict] | None = None) -> dict:
     """Factual, source-bound draft without AI. Only facts from the bundles are used; every sentence is a claim."""
@@ -183,8 +214,7 @@ def compose(content_type: str, bundles: list[dict], *, theme: str = "", variant:
                  "venue_feature": f"Programmet på {theme}" if theme else "Programmet",
                  "artist_feature": theme or "På scenen", "thematic_guide": theme or "Guide",
                  "trend_article": theme or "Tendens", "local_news": theme or "Nyt"}.get(content_type, "Guide")
-        headline = f"{label}: {len(bundles)} arrangementer {span}" if variant == 0 else \
-            f"{label} – {span}: {len(bundles)} arrangementer"
+        headline = _headline(content_type, label, theme, bundles, first, last, variant)
         intro = f"Her er {len(bundles)} arrangementer fra {span}."
         claims.append({"text": intro, "facts": [f"{b['event_id']}:date" for b in bundles],
                        "sources": sorted({r for b in bundles for r in b["date"]["sources"]})})

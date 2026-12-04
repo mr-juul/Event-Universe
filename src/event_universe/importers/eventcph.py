@@ -553,7 +553,9 @@ class EventCPHImporter:
         entries = parse_calendar(calendar_html)
         if not entries:
             raise EventCPHImportError("no events found in the calendar; the page layout may have changed")
-        events_by_slug = self._import_events(entries, report)
+        self._pages: dict[str, Article | None | EventCPHImportError] = {}
+        official = self._official_pages(entries) if articles else {}
+        events_by_slug = self._import_events(entries, report, official)
         self._place(report)
         if articles:
             self._import_articles(events_by_slug, report, images=images)
@@ -564,7 +566,43 @@ class EventCPHImporter:
         return report
 
     # -- events ----------------------------------------------------------------------------------------------------
-    def _import_events(self, entries: list[CalendarEntry], report: ImportReport) -> dict[str, list[str]]:
+    def _article(self, path: str) -> Article | None:
+        """An article page, fetched once per import. Raises EventCPHImportError when it cannot be fetched."""
+        if path not in self._pages:
+            try:
+                self._pages[path] = parse_article(self._text(path), path, self.base_url)
+            except EventCPHImportError as exc:
+                self._pages[path] = exc
+        hit = self._pages[path]
+        if isinstance(hit, EventCPHImportError):
+            raise hit
+        return hit
+
+    def _official_pages(self, entries: list[CalendarEntry]) -> dict[str, str]:
+        """The organiser's page for every calendar entry that has its own article: the first source under "Læs mere"
+        that is not eventcph.dk itself. The research agent reads it to verify title and date on its own; articles
+        that cover several events (weekend round-ups) give no single official page."""
+        per_slug: dict[str, int] = {}
+        for e in {(e.slug, e.start, e.end) for e in entries}:
+            per_slug[e[0]] = per_slug.get(e[0], 0) + 1
+        out = {}
+        for slug, count in per_slug.items():
+            if count != 1:
+                continue
+            try:
+                art = self._article(f"/artikler/{slug}.html")
+            except EventCPHImportError:
+                continue
+            for src in (art.sources if art else []):
+                host = (urlparse(src["url"]).hostname or "").lower()
+                if src["url"].startswith("https://") and host and not host.endswith("eventcph.dk"):
+                    out[slug] = src["url"]
+                    break
+        return out
+
+    def _import_events(self, entries: list[CalendarEntry], report: ImportReport,
+                       official: dict[str, str] | None = None) -> dict[str, list[str]]:
+        official = official or {}
         now = self.clock()
         self.store.register_source(SOURCE_ID, "EventCPH (eventcph.dk)", "news", base_url=self.base_url + "/",
                                    trust_rank=70, now=now)
@@ -592,7 +630,7 @@ class EventCPHImporter:
                     start_datetime=local_start(date.fromisoformat(entry.start), None),
                     end_datetime=entry.end if entry.end and entry.end != entry.start else None,
                     category=entry.category or None, venue_name=venue or None, city=city or None,
-                    source_url=article_url,
+                    official_event_url=official.get(entry.slug), source_url=article_url,
                     raw={"calendar_category": entry.category, "venue_text": f"{entry.venue}, {entry.city}",
                          "city_assumed": assumed})
                 result = self.store.ingest(item, actor=ACTOR, now=now)
@@ -624,7 +662,7 @@ class EventCPHImporter:
         on_site = {e for ids in events_by_slug.values() for e in ids if in_area(self.conn, self.site_id, e)}
         for path in paths:
             try:
-                art = parse_article(self._text(path), path, self.base_url)
+                art = self._article(path)
             except EventCPHImportError as exc:
                 report.count(report.articles, "unreachable")
                 report.problems.append(f"article {path}: {exc}")
@@ -830,6 +868,15 @@ def adsense_config(ads: dict) -> dict:
         "assignments": {"adsense": {"enabled": True, "publisher_id": ads["publisher_id"], "ads_txt": True,
                                     "identifiers": ads.get("identifiers", {})}},
         "placements": {
+            # one unit per screenful where readers already stop: never above the content, always labelled
+            "home-after-spotlight": {"page_type": "home", "position": "after_spotlight", "format": "billboard",
+                                     "partner": "adsense", "active": True},
+            "home-after-articles": {"page_type": "home", "position": "after_articles", "format": "billboard",
+                                    "partner": "adsense", "active": True},
+            "event-after-body": {"page_type": "event", "position": "after_body", "format": "inline",
+                                 "partner": "adsense", "active": True},
+            "event-before-related": {"page_type": "event", "position": "before_related", "format": "billboard",
+                                     "partner": "adsense", "active": True},
             "article-in-body": {"page_type": "article", "position": "in_body", "format": "inline",
                                 "partner": "adsense", "active": True},
             "listing-in-agenda": {"page_type": "listing", "position": "in_agenda", "format": "inline",

@@ -12,6 +12,7 @@ from . import ui, views_agents as agents, views_editorial as editorial, views_in
 from . import views_tickets as tickets, views_venues as venues, views_governance as governance
 from . import views_platform as platform, views_website as website, views_media as media_studio
 from . import views_management as management, views_lite as lite, views_golive as golive
+from . import views_orchestration as orchestration
 from . import views_studio as studio, views_operations as operations_view
 from .auth import Auth, AuthError, csrf_ok, has_role
 from .http import HTTPError, Request, Response, Router, is_loopback, parse_request, serve_static, to_wsgi
@@ -56,6 +57,8 @@ def build_router() -> Router:
     r.add("POST", "/agents/pause", agents.agents_pause, role="admin")
     r.add("POST", "/agents/resume", agents.agents_pause, role="admin")
     r.add("GET", "/agents", agents.agents)
+    r.add("GET", "/orchestration", orchestration.orchestration)
+    r.add("POST", "/orchestration/run", orchestration.orchestration_run, role="admin")
     r.add("GET", "/agents/{agent_id}", agents.agent_detail)
     r.add("GET", "/agents/{agent_id}/versions/{version}", agents.agent_version)
     r.add("POST", "/agents/{agent_id}/{action}", agents.agent_post, role="admin")

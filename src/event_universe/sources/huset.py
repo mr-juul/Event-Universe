@@ -144,7 +144,7 @@ def parse_event_page(url: str, html: str) -> SourceEvent:
         raise ParseError("event page shows no parseable date")
     return SourceEvent(
         source_id="huset", external_id=urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1], title=title,
-        start_datetime=local_start(day, clock), venue_name=_venue(text), city=None,
+        start_datetime=local_start(day, clock), venue_name=_venue(text), city="København K",
         official_event_url=url, source_url=url, organizer_name="HUSET", category="kultur",
         status="cancelled" if cancelled else "scheduled", raw={"page": "detail"})
 

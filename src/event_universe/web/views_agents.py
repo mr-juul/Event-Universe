@@ -346,7 +346,9 @@ def research_detail(req: Request) -> Response:
     other = [f for f in r["findings"][1:] if f.get("kind") != "page_media"]
     findings = "".join(f'<pre>{h(json.dumps(f, indent=2, ensure_ascii=False))}</pre>' for f in other)
     info = ui.kv([("Verification", ui.badge(first.get("verification"))), ("Confidence", f'{r["confidence"]:.2f}'),
-                  ("Status", ui.badge(r["status"])), ("Agent", ui.link(f"/agents/{r['agent_id']}", r["agent_id"])),
+                  ("Status", ui.badge(r["status"])),
+                  ("Agent", ui.link(f"/agents/{r['agent_id']}", r["agent_id"]) if ":" not in r["agent_id"]
+                   else h(r["agent_id"])),
                   ("Task", ui.link(f"/tasks/{r['task_id']}", r["task_id"][:8]) if r["task_id"] else "—"),
                   ("Page check", f'<span class="small">{h(first.get("page", ""))}</span>'),
                   ("Researched", ui.fmt_time(r["created_at"])), ("Review after", ui.fmt_time(r["review_after"]))])

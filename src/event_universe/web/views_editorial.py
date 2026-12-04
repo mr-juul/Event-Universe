@@ -392,11 +392,16 @@ def review(req: Request) -> Response:
             controls])
     table = ui.table([("Item", "wrap-wide"), "Type", "Priority", ("Change", "wrap"), ("Decision", "decide-col")], rows,
                      empty_text="Nothing matches", empty_hint="Clear a filter; low-priority items are never hidden.")
+    note = ('<div class="notice small">' + ui.icon("alert") + "<span>Intet her holder events væk fra dine sites. "
+            "<strong>Venue</strong> (koordinater), <strong>Low confidence</strong> (fakta en agent ikke kunne "
+            "bekræfte) og <strong>Ticket</strong> (billetlinks fundet af agenter) er valgfri forbedringer og tælles "
+            "ikke i menuen. <strong>Image</strong> (billedrettigheder) skal et menneske afgøre – uden afgørelse vises "
+            "artiklen bare uden billedet.</span></div>")
     body = (ui.page_head("Review queue", eyebrow="EDITORIAL STUDIO",
                          text="Everything that needs a person, ordered by explainable priority. Priority only orders the "
                               "queue: nothing is accepted, rejected or hidden because of it. Every decision is audited.",
                          actions='<a class="btn" href="/review/health">' + ui.icon("health") + "Queue health</a>")
-            + ui.tabs(tab_items) + f'<section class="card">{bar}{table}{ui.pager(req, total, page, 30)}</section>')
+            + note + ui.tabs(tab_items) + f'<section class="card">{bar}{table}{ui.pager(req, total, page, 30)}</section>')
     return render(req, "Review queue", body, (("Review queue", ""),))
 
 
