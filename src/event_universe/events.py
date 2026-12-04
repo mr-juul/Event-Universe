@@ -346,6 +346,28 @@ class EventStore:
             audit.record(self.conn, actor, "event.duplicate_confirmed" if confirmed else "event.duplicate_rejected",
                          "duplicate", str(candidate_id), {"note": note}, now)
 
+    def merge_duplicate(self, candidate_id: int, *, keep: str, actor: str, note: str = "",
+                        now: datetime | None = None) -> str:
+        """Confirm a pair and fold the other event into `keep`: its source records point to `keep` from now on (so
+        the next run of that source updates the kept event and counts as a second source), and it is archived.
+        Returns the archived event id."""
+        row = self.conn.execute("SELECT * FROM duplicate_candidates WHERE candidate_id = ?", (candidate_id,)).fetchone()
+        if row is None or row["status"] != "pending":
+            raise EventError("duplicate candidate is not pending")
+        pair = {row["event_id"], row["possible_duplicate_of"]}
+        if keep not in pair:
+            raise EventError("the kept event must be one of the pair")
+        (drop,) = pair - {keep}
+        self.resolve_duplicate(candidate_id, confirmed=True, actor=actor, note=note, now=now)
+        with transaction(self.conn):
+            moved = self.conn.execute("UPDATE event_source_records SET event_id = ? WHERE event_id = ?",
+                                      (keep, drop)).rowcount
+            audit.record(self.conn, actor, "event.duplicate_merged", "event", keep,
+                         {"archived": drop, "source_records": moved, "note": note}, now)
+        if self.get(drop)["event_status"] != "archived":
+            self.transition(drop, "archived", actor=actor, reason=f"duplicate of {keep}", now=now)
+        return drop
+
     def reopen_duplicate(self, candidate_id: int, *, actor: str, note: str, now: datetime | None = None) -> None:
         """Put a rejected pair back to pending. Confirmed pairs stay confirmed; the audit keeps the earlier decision."""
         with transaction(self.conn):

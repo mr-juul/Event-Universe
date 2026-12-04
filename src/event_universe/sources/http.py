@@ -40,8 +40,11 @@ class HttpFetcher:
     def __init__(self, conn: sqlite3.Connection, source_id: str, policy: AccessPolicy, *,
                  min_interval: float = 2.0, timeout: float = 10.0, attempts: int = 2,
                  fresh_for: timedelta = timedelta(hours=6), opener: OpenerDirector | None = None,
-                 sleep: Callable[[float], None] = time.sleep, clock: Callable[[], datetime] = utc_now):
+                 sleep: Callable[[float], None] = time.sleep, clock: Callable[[], datetime] = utc_now,
+                 accept_types: frozenset[str] = frozenset(HTML_TYPES), cache: bool = True):
         self.conn = conn
+        self.accept_types = accept_types
+        self.cache = cache
         self.source_id = source_id
         self.policy = policy
         self.min_interval = min_interval
@@ -59,13 +62,19 @@ class HttpFetcher:
     def get(self, url: str) -> Page:
         self.policy.check(url)
         now = self.clock()
+        if not self.cache:
+            self._check_robots(url)
+            _, content_type, body, _ = self._request(url, {"Accept": ", ".join(sorted(self.accept_types))})
+            if content_type not in self.accept_types:
+                raise FetchError(f"{url} returned {content_type}, not {'/'.join(sorted(self.accept_types))}")
+            return Page(url, body.decode("utf-8", "replace"), now)
         cached = self.conn.execute("SELECT * FROM fetch_cache WHERE url = ?", (url,)).fetchone()
         if cached is not None and now - datetime.fromisoformat(cached["checked_at"]) < self.fresh_for:
             self.not_modified += 1
             return Page(url, bytes(cached["body"]).decode("utf-8", "replace"),
                         datetime.fromisoformat(cached["fetched_at"]), not_modified=True)
         self._check_robots(url)
-        headers = {"Accept": "text/html"}
+        headers = {"Accept": "text/html" if self.accept_types == HTML_TYPES else ", ".join(sorted(self.accept_types))}
         if cached is not None and cached["etag"]:
             headers["If-None-Match"] = cached["etag"]
         if cached is not None and cached["last_modified"]:
@@ -78,8 +87,9 @@ class HttpFetcher:
             self.not_modified += 1
             return Page(url, bytes(cached["body"]).decode("utf-8", "replace"),
                         datetime.fromisoformat(cached["fetched_at"]), not_modified=True)
-        if content_type not in HTML_TYPES:
-            raise FetchError(f"{url} did not return HTML ({content_type})")
+        if content_type not in self.accept_types:
+            raise FetchError(f"{url} did not return HTML ({content_type})" if self.accept_types == HTML_TYPES
+                             else f"{url} returned {content_type}")
         with transaction(self.conn):
             self.conn.execute(
                 "INSERT INTO fetch_cache(url, source_id, status, content_type, etag, last_modified, "

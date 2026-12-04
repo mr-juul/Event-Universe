@@ -90,6 +90,25 @@ Shadow Mode gælder fortsat agenternes eksterne handlinger; et site, der er sat 
 - **Danmarkskort:** *Geography* viser et rigtigt kort over Danmark (indbygget, ingen eksterne kald) med sites,
   radius, events og byer. Træk i centrum eller kanten for at ændre et sites dækning.
 
+## Autopilot – sitene kører uden et menneske
+
+Installationen slår **autopilot** til (kan slås fra under *Orkestrering*). Så træffer agenterne selv de beslutninger,
+der før ventede i Review-køen:
+
+- **Kilde-spejderen** (hver 6. time) finder nye kilder: arrangørerne af de events, vi allerede kender, og en startliste
+  over danske spillesteder og kulturhuse (`data/source_seeds.json`). Et website bliver kilde, når det selv udgiver
+  mindst to kommende events (schema.org/JSON-LD eller iCal) inden for et sites område. Se og tilføj under *Webkilder*.
+- **Kilde-vagten** sætter kilder på pause, der fejler eller er tomme fire gange i træk.
+- **Dataforvalteren** (hver time) lægger dubletter sammen (den stærkeste kilde beholdes), godkender rettelser fra
+  officielle kilder, lukker artikler chefredaktøren ikke kunne godkende (de udgives ikke) og tjekker billetlinks.
+- **Billedagenten** godkender billeder med åben licens (CC uden NC/ND) og – når *pressebilleder* er slået til –
+  arrangørens/stedets eget promoveringsbillede til netop det event, krediteret, indtil to måneder efter eventet.
+  Det er ejerens juridiske beslutning; slå det fra under *Orkestrering*, og fjern et billede, hvis nogen beder om det.
+- **SoMe-agenten** skriver opslag til Facebook og Instagram. Forbind under *Indstillinger → Sociale medier*
+  (Meta-app + nøgle; guiden viser hvordan), vælg side pr. site og slå "Start opslag" til pr. kanal.
+- **Flere annoncer:** forside (før agendaen), eventoversigt (efter "Udvalgt lige nu"), artikeloversigten og i
+  slutningen af artikler – automatisk tilføjet sites, der allerede kører godkendte AdSense-annoncer.
+
 ## Data og backup
 
 Alt, der er dit, ligger i mappen `var\` (database, backups, logfiler, medier). Den kommer aldrig med på GitHub.

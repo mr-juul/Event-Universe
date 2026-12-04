@@ -881,8 +881,60 @@ def adsense_config(ads: dict) -> dict:
                                 "partner": "adsense", "active": True},
             "listing-in-agenda": {"page_type": "listing", "position": "in_agenda", "format": "inline",
                                   "partner": "adsense", "active": True},
+            # added later at the owner's request for more ad income: still one unit per screenful, never above the
+            # content and never next to the sticky practical box on event pages
+            **EXTRA_PLACEMENTS,
         },
     }
+
+
+EXTRA_PLACEMENTS = {
+    "home-in-agenda": {"page_type": "home", "position": "in_agenda", "format": "inline", "partner": "adsense",
+                       "active": True},
+    "listing-after-picks": {"page_type": "listing", "position": "after_picks", "format": "billboard",
+                            "partner": "adsense", "active": True},
+    "article-end": {"page_type": "article", "position": "before_gallery", "format": "billboard",
+                    "partner": "adsense", "active": True},
+}
+
+
+def extend_placements(conn: sqlite3.Connection, *, actor: str = "installer") -> list[str]:
+    """Add the newer standard placements to every site whose approved ad setup already runs AdSense units, so an
+    update brings the extra ad slots without a new round in the Gå live guide. Placements the owner removed or
+    changed are left alone (only missing ids are added). Returns the domains that were changed."""
+    from .. import site_config as sc
+    store = sc.ConfigStore(conn)
+    changed = []
+    for site in conn.execute("SELECT site_id, domain FROM sites").fetchall():
+        scope = f"site:{site['site_id']}"
+        active = store.active(scope, "ads")
+        if active is None:
+            continue
+        data = json.loads(active["data_json"])
+        placements = data.get("placements") or {}
+        if not any(p.get("partner") == "adsense" for p in placements.values() if isinstance(p, dict)):
+            continue
+        known = conn.execute("SELECT 1 FROM audit_log WHERE action = 'ads.placements_extended' AND entity_id = ?",
+                             (site["site_id"],)).fetchone()
+        missing = {k: v for k, v in EXTRA_PLACEMENTS.items() if k not in placements}
+        if not missing or known:
+            continue
+        if any(r["scope"] == scope and r["kind"] == "ads" for r in store.pending()):
+            continue  # the owner is editing the ad setup; do not interfere
+        new = {**data, "placements": {**placements, **missing}}
+        revision = store.draft(scope, "ads", new, actor=actor,
+                               note="Flere annoncepladser (forside-agenda, listeoversigt, artikel-slut)")
+        try:
+            store.approve(revision, actor=actor, statement="Ejerens instruks: flere annoncepladser på de godkendte "
+                                                            "AdSense-placeringer (samme partner og samme regler).")
+            store.activate(revision, actor=actor)
+        except sc.ConfigError:
+            store.discard(revision, actor=actor)
+            continue
+        with transaction(conn):
+            audit.record(conn, actor, "ads.placements_extended", "site", site["site_id"], {"added": sorted(missing)})
+        changed.append(site["domain"])
+    return changed
 
 
 def _merge(base: Any, patch: Any) -> Any:

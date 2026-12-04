@@ -207,6 +207,7 @@ def _settings_tabs(active: str) -> str:
                                                                          active == "agents"),
                     ("System settings", "/settings/system", active == "system"), ("Hosting", "/settings/hosting",
                                                                                    active == "hosting"),
+                    ("Sociale medier", "/settings/social", active == "social"),
                     ("Updates", "/settings/updates", active == "updates")])
 
 
@@ -671,4 +672,7 @@ def settings_post(req: Request) -> Response:
         return _hosting_post(req)
     if target == "updates":
         return settings_updates_post(req)
+    if target == "social":
+        from .views_autonomy import social_post
+        return social_post(req)
     return Response.redirect("/settings", error="unknown setting")

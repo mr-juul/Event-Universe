@@ -15,11 +15,12 @@ from . import ui
 from .base import act, actor, can, cc, render
 from .http import Request, Response
 from .ui import h
-from .. import audit
+from .. import audit, autopilot
 from ..agents.orchestrator import NOTIFICATION_JOBS
 from ..agents.settings import AgentSettings
 from ..db import iso, transaction
 from ..distribution import NON_DISTRIBUTABLE
+from ..media_rights import USABLE_SQL
 
 _DIST = ", ".join(f"'{s}'" for s in NON_DISTRIBUTABLE)
 _UPCOMING = f"(e.start_date >= :today OR substr(COALESCE(e.end_datetime, ''), 1, 10) >= :today) " \
@@ -76,11 +77,15 @@ TASK_LABELS = {
     "draft_content": "Skriver udkast", "revise_content": "Reviderer", "research_images": "Finder billeder",
     "seo_review": "SEO-tjek", "geo_review": "GEO-tjek", "editorial_review": "Chefredaktør-tjek",
     "operations_review": "Driftstjek", "distribute_events": "Placerer events", "design_sites": "Tjekker design",
+    "scout_sources": "Leder efter kilder", "watch_sources": "Tjekker kilder", "steward_data": "Afgør dubletter m.m.",
+    "decide_images": "Afgør billedrettigheder", "plan_posts": "Skriver opslag",
 }
 AGENT_SHORT = {"event-research": "Research", "event-enrichment": "Berigelse", "editorial-director": "Redaktionschef",
                "trend-intelligence": "Trends", "journalist": "Journalist", "image-research": "Billeder", "seo": "SEO",
                "geo": "GEO", "editor-in-chief": "Chefredaktør", "geo-distribution": "Geografi",
-               "site-design": "Design", "platform-director": "Drift"}
+               "site-design": "Design", "platform-director": "Drift", "source-scout": "Kilde-spejder",
+               "source-watch": "Kilde-vagt", "data-steward": "Dataforvalter", "image-rights": "Billedret",
+               "social-media": "SoMe"}
 
 
 def _work(conn, agent_ids: tuple[str, ...], since: str) -> dict:
@@ -205,6 +210,58 @@ def _timeline(conn, now, hours: int = 6) -> tuple[str, int]:
     return svg + legend, peak
 
 
+def _merged(conn, since: str) -> int:
+    return conn.execute("SELECT COUNT(*) FROM audit_log WHERE action = 'event.duplicate_merged' AND occurred_at >= ?",
+                        (since,)).fetchone()[0]
+
+
+def _usable_images(conn, today: str) -> int:
+    return conn.execute(f"SELECT COUNT(*) FROM image_candidates c JOIN image_rights x ON x.image_id = c.image_id "
+                        f"WHERE {USABLE_SQL} = 1", {"today": today}).fetchone()[0]
+
+
+def _autopilot_card(req: Request, pilot: int, press: int, open_items: dict) -> str:
+    waiting = sum(open_items.values())
+    rows = [("Autopilot", ui.badge("on" if pilot else "off", "ok" if pilot else "warn",
+                                   text="Til – agenterne afgør alt selv" if pilot else "Fra")),
+            ("Pressebilleder", ui.badge("on" if press else "off", "ok" if press else "",
+                                        text="Arrangørens egne billeder bruges" if press else "Kun åbne licenser")),
+            ("Venter på et menneske", ui.num(waiting) if waiting else "Intet")]
+    body = ui.kv(rows)
+    if can(req, "admin"):
+        def toggle(key: str, value: int, label: str, confirm: str = "") -> str:
+            return ui.post_form(req, "/orchestration/autopilot",
+                                f'<input type="hidden" name="key" value="{key}"><input type="hidden" name="value" '
+                                f'value="{value}">' + ui.button(label, small=True), confirm=confirm, cls="inline")
+        body += '<div class="section-gap">' + toggle("autopilot", 0 if pilot else 1,
+                                                       "Slå autopilot fra" if pilot else "Slå autopilot til")
+        body += " " + toggle("auto_press_images", 0 if press else 1,
+                             "Brug kun åbne licenser" if press else "Brug arrangørernes pressebilleder",
+                             "" if press else "Billedagenten bruger så arrangørens/stedets eget promoveringsbillede "
+                             "til netop det event – krediteret, til to måneder efter eventet, og fjernet hvis nogen "
+                             "beder om det. Det er din juridiske beslutning. Fortsæt?") + "</div>"
+    body += ('<p class="small muted section-gap">Med autopilot lægger dataforvalteren dubletter sammen, godkender '
+             "rettelser fra officielle kilder, lukker artikler chefredaktøren ikke kunne godkende, og billedagenten "
+             "afgør billedrettigheder. Kilde-spejderen finder nye kilder, kilde-vagten sætter døde kilder på pause, "
+             "og SoMe-agenten skriver opslag.</p>")
+    return ui.card("Autopilot", body)
+
+
+def orchestration_autopilot(req: Request) -> Response:
+    s = cc(req)
+    key = req.field("key", limit=40)
+    value = req.field("value", limit=2)
+
+    def run() -> str:
+        if key not in ("autopilot", "auto_press_images") or value not in ("0", "1"):
+            raise ValueError("Ukendt indstilling")
+        AgentSettings(s.conn).set(key, int(value), actor=actor(req), now=s.clock())
+        names = {"autopilot": "Autopilot", "auto_press_images": "Pressebilleder"}
+        return f"{names[key]} er slået {'til' if value == '1' else 'fra'}."
+
+    return act("/orchestration", run)
+
+
 def orchestration(req: Request) -> Response:
     s = cc(req)
     now = s.clock()
@@ -219,6 +276,8 @@ def orchestration(req: Request) -> Response:
     in_production = sum(content.get(k, 0) for k in ("drafting", "in_review", "revision_requested"))
     agent_next = (st["schedules"].get("agents:cycle") or {}).get("next_run_at")
     workers = int(AgentSettings(conn).get("max_concurrent_tasks"))
+    pilot = int(AgentSettings(conn).get("autopilot"))
+    press = int(AgentSettings(conn).get("auto_press_images"))
 
     # lane 1: sources
     ingest_running = [dict(r) for r in conn.execute(
@@ -229,14 +288,20 @@ def orchestration(req: Request) -> Response:
                                (since,)).fetchone()
     source_chips = "".join(_chip(f'{x["name"] or x["source_id"]} · {x["upcoming"]}',
                                  "" if x["active"] else "sl-off") for x in st["sources"][:8])
+    scouts = _work(conn, ("source-scout", "source-watch"), since)
     running_sources = "".join(_chip(json.loads(r["payload_json"]).get("source_id", "kilde"), "sl-live")
-                              for r in ingest_running) or '<span class="sl-empty">–</span>'
-    lanes = [_lane(1, "Kilder henter events", ["Hentning"],
-                   "busy" if ingest_running else "warn" if ingest_waiting else "ok" if ingest_done[0] else "idle",
+                              for r in ingest_running) + _running(scouts["running"]) if (
+        ingest_running or scouts["running"]) else '<span class="sl-empty">–</span>'
+    web = {r[0]: r[1] for r in conn.execute("SELECT status, COUNT(*) FROM web_sources GROUP BY status")}
+    lanes = [_lane(1, "Kilder henter events", ["Hentning", "Kilde-spejder", "Kilde-vagt"],
+                   "busy" if ingest_running or scouts["running"] else "warn" if ingest_waiting else
+                   "ok" if ingest_done[0] else "idle",
                    _big(ingest_waiting, "kilder i kø"), running_sources,
                    _big(ingest_done[0] or 0, "hentninger") + (f'<div class="sl-cap bad">{ingest_done[1]} fejlede</div>'
                                                              if ingest_done[1] else ""),
-                   _big(st["upcoming"], "kommende events") + f'<div class="sl-chips">{source_chips}</div>')]
+                   _big(st["upcoming"], "kommende events") + f'<div class="sl-chips">{source_chips}</div>',
+                   f"{web.get('active', 0)} webkilder fundet af spejderen"
+                   + (f", {web['paused']} på pause" if web.get("paused") else "") + ".")]
     lanes.append(_agent_lane(conn, 2, "Geografi placerer events på sites", ("geo-distribution",), since,
                              _big(st["placed"], "placeret på et site")
                              + (f'<div class="sl-cap warn">{st["upcoming"] - st["placed"]} uden site</div>'
@@ -246,28 +311,44 @@ def orchestration(req: Request) -> Response:
                              since, _big(verified, "verificeret")
                              + f'<div class="sl-cap">{research.get("unverified", 0)} kunne ikke bekræftes</div>',
                              "Titel og dato skal stå på arrangørens egen side.", queue=st["intake_queue"]))
+    open_items = autopilot.open_items(conn)
+    lanes.append(_agent_lane(conn, 4, "Dataforvalteren afgør tvivlsspørgsmål", ("data-steward",), since,
+                             _big(open_items["duplicates"] + open_items["proposals"], "venter")
+                             + f'<div class="sl-cap">{_merged(conn, since)} dubletter lagt sammen i dag</div>',
+                             "Dubletter, rettelser fra andre kilder, fastlåste udkast og billetlinks – uden et menneske."
+                             if pilot else "Slås til med autopilot nedenfor."))
     deferred = "".join(f"<li>{h(r)}</li>" for r in st["deferred"][:2] if r)
-    lanes.append(_agent_lane(conn, 4, "Redaktionschefen vælger historier", ("trend-intelligence", "editorial-director"),
+    lanes.append(_agent_lane(conn, 5, "Redaktionschefen vælger historier", ("trend-intelligence", "editorial-director"),
                              since, _big(opp.get("selected", 0) + opp.get("in_production", 0) + opp.get("produced", 0),
                                          "udvalgt")
                              + f'<div class="sl-cap">{opp.get("proposed", 0)} udskudt</div>'
                              + (f'<ul class="sl-why">{deferred}</ul>' if deferred else "")))
-    lanes.append(_agent_lane(conn, 5, "Journalist, SEO, GEO og billeder", ("journalist", "seo", "geo",
-                                                                          "image-research"), since,
+    lanes.append(_agent_lane(conn, 6, "Journalist, SEO, GEO og billeder", ("journalist", "seo", "geo",
+                                                                          "image-research", "image-rights"), since,
                              _big(in_production, "under arbejde")
                              + (f'<div class="sl-cap warn">{content.get("unresolved", 0)} holdt tilbage</div>'
-                                if content.get("unresolved") else "")))
-    lanes.append(_agent_lane(conn, 6, "Chefredaktøren godkender", ("editor-in-chief",), since,
+                                if content.get("unresolved") else "")
+                             + f'<div class="sl-cap">{_usable_images(conn, today)} billeder godkendt</div>'))
+    lanes.append(_agent_lane(conn, 7, "Chefredaktøren godkender", ("editor-in-chief",), since,
                              _big(st["agent_written"], "godkendt af agenten")
                              + f'<div class="sl-cap">{content.get("approved", 0)} artikler klar i alt</div>',
-                             "12 kontroller; kun artikler hvor en kontrol fejler venter på et menneske."))
+                             "12 kontroller. Artikler der fejler en kontrol, udgives ikke"
+                             + (" og lukkes efter et døgn." if pilot else " og venter på et menneske.")))
     site_chips = "".join(_chip(f'{x["name"] or x["domain"]} · {x["events"]} events',
                                "" if x["active"] else "sl-off") for x in st["sites"])
-    lanes.append(_lane(7, "Sitene viser det", ["Websites"], "ok" if any(x["events"] for x in st["sites"]) else "idle",
+    lanes.append(_lane(8, "Sitene viser det", ["Websites"], "ok" if any(x["events"] for x in st["sites"]) else "idle",
                        '<span class="sl-empty">–</span>', '<span class="sl-empty">–</span>',
                        '<span class="sl-empty">–</span>',
                        f'<div class="sl-chips">{site_chips or "Ingen sites"}</div>',
                        "Hvert site viser de events og artikler, der ligger i dets område."))
+    posts = {r[0]: r[1] for r in conn.execute("SELECT status, COUNT(*) FROM social_posts WHERE created_at >= ? GROUP "
+                                              "BY status", (since,))}
+    live_channels = conn.execute("SELECT COUNT(*) FROM social_channels WHERE live = 1").fetchone()[0]
+    lanes.append(_agent_lane(conn, 9, "Sociale medier", ("social-media",), since,
+                             _big(posts.get("posted", 0), "opslag sendt i dag")
+                             + f'<div class="sl-cap">{posts.get("queued", 0)} i kø · {live_channels} kanal(er) live</div>'
+                             + (f'<div class="sl-cap bad">{posts["failed"]} fejlede</div>' if posts.get("failed") else ""),
+                             '<a href="/settings/social">Forbind Facebook og Instagram</a>'))
     board = ('<div class="sl-board" aria-label="Kæden fra kilde til site">' + "".join(lanes) + "</div>")
 
     timeline, peak = _timeline(conn, now)
@@ -297,7 +378,8 @@ def orchestration(req: Request) -> Response:
             + ui.card("Agenternes arbejde", timeline, cls="span-2",
                       sub="Hver blok er én kørsel; blokke over hinanden kørte samtidig. Tidsaksen zoomer til "
                           "aktiviteten (højst 6 timer).")
-            + "<div>" + ui.card("Redaktionen", run_card)
+            + "<div>" + _autopilot_card(req, pilot, press, open_items)
+            + '<div class="section-gap">' + ui.card("Redaktionen", run_card) + "</div>"
             + '<div class="section-gap">' + ui.card("Agenterne", ui.table(["Agent", "Status", "Kørsler"], agents_rows),
                                                     flush=True, sub="Klik for at se og redigere instruktioner")
             + "</div></div></div>")

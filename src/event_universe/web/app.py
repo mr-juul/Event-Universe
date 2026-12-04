@@ -13,6 +13,7 @@ from . import views_tickets as tickets, views_venues as venues, views_governance
 from . import views_platform as platform, views_website as website, views_media as media_studio
 from . import views_management as management, views_lite as lite, views_golive as golive
 from . import views_orchestration as orchestration
+from . import views_autonomy as autonomy
 from . import views_studio as studio, views_operations as operations_view
 from .auth import Auth, AuthError, csrf_ok, has_role
 from .http import HTTPError, Request, Response, Router, is_loopback, parse_request, serve_static, to_wsgi
@@ -59,6 +60,9 @@ def build_router() -> Router:
     r.add("GET", "/agents", agents.agents)
     r.add("GET", "/orchestration", orchestration.orchestration)
     r.add("POST", "/orchestration/run", orchestration.orchestration_run, role="admin")
+    r.add("POST", "/orchestration/autopilot", orchestration.orchestration_autopilot, role="admin")
+    r.add("GET", "/websources", autonomy.websources)
+    r.add("POST", "/websources/{action}", autonomy.websources_post, role="admin")
     r.add("GET", "/agents/{agent_id}", agents.agent_detail)
     r.add("GET", "/agents/{agent_id}/versions/{version}", agents.agent_version)
     r.add("POST", "/agents/{agent_id}/{action}", agents.agent_post, role="admin")
@@ -185,6 +189,7 @@ def build_router() -> Router:
     r.add("GET", "/settings/system", ops.settings_system)
     r.add("GET", "/settings/hosting", ops.settings_hosting)
     r.add("GET", "/settings/updates", ops.settings_updates)
+    r.add("GET", "/settings/social", autonomy.social_settings)
     r.add("POST", "/settings/{target}", ops.settings_post, role="admin")  # also /settings/updates
     return r
 

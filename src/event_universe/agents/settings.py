@@ -42,6 +42,14 @@ DEFAULTS: dict[str, Any] = {
     # tasks (resume / investigate / fail) instead of re-planning them blindly; 1 pauses work when a quota is reached.
     "operational_recovery": 0,
     "quota_enforcement": 0,
+    # Autopilot: 1 starts the agents that take the remaining decisions themselves (Source Scout, Source Watch, Data
+    # Steward, Image Rights, Social Media), so the sites run without anyone in the Control Center. Off in code; the
+    # owner's installer switches it on. auto_press_images lets the Image Rights agent use an organiser's own
+    # promotional image for that event (credited, until two months after it, removed on request); it is the owner's
+    # legal call and also off in code. scout_hosts_per_run bounds how many new websites one scout run probes.
+    "autopilot": 0,
+    "auto_press_images": 0,
+    "scout_hosts_per_run": 4,
 }
 
 

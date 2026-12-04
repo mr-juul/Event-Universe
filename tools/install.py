@@ -157,6 +157,11 @@ def main(argv: list[str] | None = None) -> int:
         # The owner's choice: planned guides go into production by themselves (only with enough verified events).
         cli("limits", "set", "auto_commission_briefs", "1")
         cli("limits", "set", "max_concurrent_tasks", "4")  # four agents work at the same time
+        # The owner's choice: the sites run without anyone approving events, articles, images or posts. Only set on
+        # the first install, so switching it off in Orkestrering survives later updates.
+        cli("limits", "set", "autopilot", "1", "--if-unset")
+        cli("limits", "set", "auto_press_images", "1", "--if-unset")
+        cli("ad-placements")  # more ad slots on sites that already run approved AdSense units
     except RuntimeError as exc:
         print(f"  ADVARSEL: husstil/agenter/koersler ikke sat op ({exc}); proev igen med INSTALLER.cmd")
     else:

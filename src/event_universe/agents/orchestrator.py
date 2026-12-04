@@ -61,9 +61,29 @@ PLANS: dict[str, list[tuple[str, str, str, list[str], str]]] = {
     "site_design": [
         ("design", "design_sites", "site-design", [], "Keep every site on the house style"),
     ],
+    "source_scouting": [
+        ("scout", "scout_sources", "source-scout", [], "Find new websites with upcoming events"),
+    ],
+    "source_watch": [
+        ("watch", "watch_sources", "source-watch", [], "Pause sources that keep failing"),
+    ],
+    "data_stewardship": [
+        ("steward", "steward_data", "data-steward", [], "Decide duplicates, corrections, held drafts and ticket links"),
+    ],
+    "image_rights": [
+        ("rights", "decide_images", "image-rights", [], "Decide image rights"),
+    ],
+    "social_posting": [
+        ("posts", "plan_posts", "social-media", [], "Write today's social posts"),
+    ],
 }
 # Platform maintenance that runs on a clock instead of an event: (workflow, subject type, subject, every N hours).
 PERIODIC = (("geo_distribution", "sites", "all", 1), ("site_design", "sites", "all", 6))
+# Only while the owner's autopilot setting is on: the agents that take the decisions a person used to take.
+AUTOPILOT = (("data_stewardship", "events", "all", 1), ("image_rights", "images", "all", 1),
+             ("source_watch", "sources", "all", 3), ("social_posting", "sites", "all", 2),
+             ("source_scouting", "sources", "all", 6))
+AUTOPILOT_TYPES = frozenset(w for w, _, _, _ in AUTOPILOT)
 
 
 class OrchestratorError(ValueError):
@@ -200,6 +220,8 @@ class Orchestrator:
             return {"distribute": {}}, None
         if workflow_type == "site_design":
             return {"design": {} if subject_id == "all" else {"site_id": subject_id}}, None
+        if workflow_type in AUTOPILOT_TYPES:
+            return {PLANS[workflow_type][0][0]: {}}, None
         return {"review": {"window_hours": 24}}, None
 
     def _add_task(self, workflow_id: str, step: str, task_type: str, agent_id: str, deps: list[str],
@@ -721,16 +743,19 @@ class Orchestrator:
         return superseded
 
     def ensure_periodic(self, now: datetime | None = None) -> list[str]:
-        """Start each periodic maintenance workflow once per period, and never while the previous one still runs."""
+        """Start each periodic maintenance workflow once per period, and never while the previous one still runs.
+        They go before event intake (priority 90 < 100): they are short, and under a backlog of hundreds of new events
+        placement, duplicates and image rights must not wait for hours."""
         now_dt = now or self.clock()
         started = []
-        for workflow_type, subject_type, subject, hours in PERIODIC:
+        periodic = PERIODIC + (AUTOPILOT if int(self.settings.get("autopilot")) else ())
+        for workflow_type, subject_type, subject, hours in periodic:
             if self.conn.execute("SELECT 1 FROM workflows WHERE workflow_type = ? AND status IN ('running', "
                                  "'waiting')", (workflow_type,)).fetchone():
                 continue
             bucket = f"{now_dt.date().isoformat()}T{now_dt.hour // hours * hours:02d}"
             workflow_id, created = self.start_workflow(workflow_type, subject_type, subject, subject_hash=bucket,
-                                                       trigger="periodic", priority=110, now=now_dt)
+                                                       trigger="periodic", priority=90, now=now_dt)
             if created:
                 started.append(workflow_id)
         return started

@@ -827,6 +827,63 @@ def site_design_agent(ctx: AgentContext) -> dict:
             "house_design": after["house_design"]}
 
 
+# -- Autopilot agents -------------------------------------------------------------------------------------------------
+
+def source_scout(ctx: AgentContext) -> dict:
+    """Finds new event sources: organisers of known events and a seed list of Danish venues, probed for structured
+    event data; a website becomes a source when it publishes upcoming events inside a site's area."""
+    result = ctx.tool("sources.scout")
+    summary = (f"{len(result['added'])} nye kilder fundet"
+               + (f" ({', '.join(a['source_id'] for a in result['added'][:3])})" if result["added"] else "")
+               + f"; {len(result['rejected'])} websites uden brugbare events")
+    ctx.decide(summary)
+    return {"summary": summary, "added": result["added"], "rejected": result["rejected"][:20]}
+
+
+def source_watch(ctx: AgentContext) -> dict:
+    """Pauses web sources that keep failing or have gone empty and reports failing built-in scrapers."""
+    result = ctx.tool("sources.watch")
+    summary = (f"{result['active']} aktive webkilder, {result['healthy']} sunde"
+               + (f"; {len(result['paused'])} sat på pause" if result["paused"] else ""))
+    ctx.decide(summary)
+    return {"summary": summary, **result}
+
+
+def data_steward(ctx: AgentContext) -> dict:
+    """Takes the decisions that used to wait in the review queue: duplicates, field proposals, held drafts and
+    ticket links."""
+    duplicates = ctx.tool("steward.duplicates")
+    proposals = ctx.tool("steward.proposals")
+    drafts = ctx.tool("steward.held_drafts")
+    tickets = ctx.tool("steward.tickets", limit=8)
+    summary = (f"{duplicates['merged']} dubletter lagt sammen, {duplicates['kept_apart']} holdt adskilt; "
+               f"{proposals['accepted']} rettelser godkendt, {proposals['rejected']} afvist; "
+               f"{drafts['closed']} fastlåste udkast lukket; {tickets['verified']} billetlinks bekræftet")
+    ctx.decide(summary)
+    return {"summary": summary, "duplicates": duplicates, "proposals": proposals, "held_drafts": drafts,
+            "tickets": tickets}
+
+
+def image_rights_agent(ctx: AgentContext) -> dict:
+    """Decides image rights so the sites get pictures without anyone approving them."""
+    harvested = ctx.tool("images.harvest")
+    decided = ctx.tool("images.decide")
+    summary = (f"{harvested.get('created', 0)} pressebilleder fundet; {decided['usable']} billeder godkendt, "
+               f"{decided['not_used']} fravalgt")
+    ctx.decide(summary)
+    return {"summary": summary, "harvested": harvested, "decided": decided}
+
+
+def social_media_agent(ctx: AgentContext) -> dict:
+    """Writes the day's posts for each connected Facebook page and Instagram account."""
+    result = ctx.tool("posts.plan")
+    live = sum(1 for c in result["channels"] if c["live"])
+    summary = (f"{result['queued']} opslag klar til {len(result['channels'])} kanal(er)"
+               + (f", {live} live" if result["channels"] else "; ingen kanaler forbundet"))
+    ctx.decide(summary)
+    return {"summary": summary, **result}
+
+
 IMPLEMENTATIONS: dict[str, Callable[[AgentContext], dict]] = {
     "platform-director": platform_director,
     "editorial-director": editorial_director,
@@ -840,4 +897,9 @@ IMPLEMENTATIONS: dict[str, Callable[[AgentContext], dict]] = {
     "editor-in-chief": editor_in_chief,
     "geo-distribution": geo_distribution,
     "site-design": site_design_agent,
+    "source-scout": source_scout,
+    "source-watch": source_watch,
+    "data-steward": data_steward,
+    "image-rights": image_rights_agent,
+    "social-media": social_media_agent,
 }

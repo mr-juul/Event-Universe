@@ -81,6 +81,8 @@ def add_parsers(commands: argparse._SubParsersAction) -> None:
     set_limit = limits.add_parser("set")
     set_limit.add_argument("key")
     set_limit.add_argument("value")
+    set_limit.add_argument("--if-unset", action="store_true",
+                           help="only when the owner has not chosen a value yet (used by the installer)")
 
     editorial = commands.add_parser("editorial", help="editorial queue").add_subparsers(dest="editorial_command",
                                                                                          required=True)
@@ -328,7 +330,9 @@ def run(args: argparse.Namespace, conn: sqlite3.Connection) -> Any:
     if command == "limits":
         settings = AgentSettings(conn)
         if args.limits_command == "set":
-            settings.set(args.key, json.loads(args.value), actor="cli")
+            stored = conn.execute("SELECT 1 FROM agent_settings WHERE key = ?", (args.key,)).fetchone()
+            if not (args.if_unset and stored):
+                settings.set(args.key, json.loads(args.value), actor="cli")
         return settings.all()
     if command == "editorial":
         store = ContentStore(conn)

@@ -27,6 +27,14 @@ PERMISSIONS = {
     "distribution.write": "maintain event-site links from geography (never changes event data or publishes)",
     "design.read": "read every site's design, brand and tagline against the house style",
     "design.write": "keep sites on the house style through versioned, reversible configuration (never publishes)",
+    "sources.manage": "probe public websites for structured event data and add, pause or resume web sources "
+                      "(HTTPS, robots.txt and request budgets as for every source)",
+    "events.steward": "resolve duplicate pairs and pending field proposals through the event store's audited "
+                      "methods, close held drafts and verify ticket links (never edits event text)",
+    "images.decide": "record image rights decisions under the documented rules (open licences; organisers' own "
+                     "press images only when the owner has allowed it)",
+    "posts.write": "queue social posts for the owner's connected channels (sending is done by the scheduler, only "
+                   "for channels the owner has switched live)",
 }
 
 # Capabilities that no agent definition may ever hold in Phase 3.
@@ -82,4 +90,13 @@ TOOL_PERMISSIONS = {
     "distribution.place_by_town": "distribution.write",
     "design.audit": "design.read",
     "design.apply": "design.write",
+    "sources.scout": "sources.manage",
+    "sources.watch": "sources.manage",
+    "steward.duplicates": "events.steward",
+    "steward.proposals": "events.steward",
+    "steward.held_drafts": "events.steward",
+    "steward.tickets": "events.steward",
+    "images.harvest": "images.decide",
+    "images.decide": "images.decide",
+    "posts.plan": "posts.write",
 }

@@ -559,6 +559,71 @@ def design_apply(env: ToolEnv, site_id: str | None = None) -> list[str]:
     return site_design.apply(env.conn, site_id=site_id, today=env.now.date())
 
 
+# -- autopilot: sources, data stewardship, images, social posts ------------------------------------------------------
+
+def _actor(env: ToolEnv) -> str:
+    return f"agent:{env.agent_id}"
+
+
+@tool("sources.scout")
+def sources_scout(env: ToolEnv) -> dict:
+    from .. import web_sources
+    return web_sources.scout(env.conn, actor=_actor(env), now=env.now,
+                             limit=max(1, min(int(env.settings.get("scout_hosts_per_run")), 20)))
+
+
+@tool("sources.watch")
+def sources_watch(env: ToolEnv) -> dict:
+    from .. import web_sources
+    return web_sources.watch(env.conn, actor=_actor(env), now=env.now)
+
+
+@tool("steward.duplicates")
+def steward_duplicates(env: ToolEnv) -> dict:
+    from .. import autopilot
+    return autopilot.resolve_duplicates(env.conn, actor=_actor(env), now=env.now)
+
+
+@tool("steward.proposals")
+def steward_proposals(env: ToolEnv) -> dict:
+    from .. import autopilot
+    return autopilot.resolve_proposals(env.conn, actor=_actor(env), now=env.now)
+
+
+@tool("steward.held_drafts")
+def steward_held_drafts(env: ToolEnv) -> dict:
+    from .. import autopilot
+    return autopilot.close_held_drafts(env.conn, actor=_actor(env), now=env.now)
+
+
+@tool("steward.tickets")
+def steward_tickets(env: ToolEnv, limit: int = 8) -> dict:
+    from .. import autopilot
+    return autopilot.check_ticket_links(env.conn, actor=_actor(env), limit=max(0, min(int(limit), 20)),
+                                        reader_factory=env.page_reader, today=env.now.date())
+
+
+@tool("images.harvest")
+def images_harvest(env: ToolEnv) -> dict:
+    from .. import autopilot
+    if not int(env.settings.get("auto_press_images")):
+        return {"created": 0, "skipped": "press images are switched off"}
+    return autopilot.harvest_press_images(env.conn, actor=_actor(env), now=env.now)
+
+
+@tool("images.decide")
+def images_decide(env: ToolEnv) -> dict:
+    from .. import autopilot
+    return autopilot.decide_images(env.conn, actor=_actor(env), now=env.now,
+                                   press_images=bool(int(env.settings.get("auto_press_images"))))
+
+
+@tool("posts.plan")
+def posts_plan(env: ToolEnv) -> dict:
+    from .. import social
+    return social.plan_posts(env.conn, actor=_actor(env), now=env.now)
+
+
 class ToolBox:
     """The only gateway between an agent and the system for one run."""
 

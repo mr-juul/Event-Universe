@@ -158,6 +158,7 @@ def home(eng, conn, ctx, today: date, preview: bool):
                                                            else "/events?when=weekend")), "ed-section--deep"))
         # 8. the next days as an agenda, then the way to everything else
         nearest = [ev for ev in upcoming if (ev.get("start") or "")[:10] <= (today + timedelta(days=3)).isoformat()]
+        sections.append(_band(ads_mod.slot(eng.ads(ctx, preview), "home", "in_agenda"), "ed-section--tight"))
         after = ('<div class="ed-page-after ed-actions">' + ed.button(f"Se alle {total} events", "/events")
                  + (ed.search_field(size="inline", field_id="ed-home-q") if f["search"] else "") + "</div>")
         sections.append(_band(ed.collection("De næste dage", nearest[:24] or upcoming[:12], kicker="Kalender",
@@ -206,6 +207,7 @@ def listing(eng, conn, ctx, params: dict, today: date, preview: bool, *, title: 
         if len(picks) >= 2:
             parts.append(_band(ed.collection("Udvalgt lige nu", picks, kicker="Redaktionen anbefaler", layout="rail",
                                              card="poster", city=city, size="display"), "ed-inverse ed-section--tight"))
+            parts.append(_band(ads_mod.slot(eng.ads(ctx, preview), "listing", "after_picks"), "ed-section--tight"))
     shown_from, shown_to = (page_no - 1) * size + 1, min(total, page_no * size)
     intro = f"Viser {shown_from}–{shown_to} af {total} events." if total > size else ""
     paging = _pager(base, {"q": q, "category": category, "when": when if base == "/events" and when != "all" else "",
@@ -291,6 +293,7 @@ def articles(eng, conn, ctx, today: date, preview: bool):
     if arts:
         body = ed.story_card(arts[0], "lead", eager=True)
         if len(arts) > 1:
+            body += ads_mod.slot(eng.ads(ctx, preview), "listing", "after_picks")
             body += ('<div class="ed-page-gap ed-grid ed-cards">' + "".join(ed.story_card(a) for a in arts[1:])
                      + "</div>")
     else:
@@ -341,6 +344,7 @@ def article(eng, conn, ctx, content_id: str, slug: str | None, today: date, prev
             f"<h2>{E(b[3:])}</h2>" if b.startswith("## ") else f"<p>{E(b)}</p>"
             for b in (art.get("body") or "").split("\n") if b.strip()) + "</div>")
     if len(rest) > 1:
+        blocks.append(ads_mod.slot(ad_state, "article", "before_gallery"))
         blocks.append(ed.gallery(rest[1:5], layout="mosaic"))
     sources = data.article_sources(conn, art["source_refs"])
     if sources:
@@ -348,6 +352,8 @@ def article(eng, conn, ctx, content_id: str, slug: str | None, today: date, prev
                       + "".join(f"<li>{ed.link(x['title'], x['url'], external=True)}"
                                 + (f" · {E(x['publisher'])}" if x.get("publisher") else "") + "</li>"
                                 for x in sources) + "</ul></aside>")
+    if len(rest) <= 1:  # no gallery: the end-of-article slot sits after the text, where readers decide what next
+        blocks.append(ads_mod.slot(ad_state, "article", "before_gallery"))
     main = hero + _band(f'<div class="ed-stack">{"".join(blocks)}</div>')
     city = _city(ctx)
     if related:

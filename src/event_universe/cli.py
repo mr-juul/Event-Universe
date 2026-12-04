@@ -108,6 +108,8 @@ def _parser() -> argparse.ArgumentParser:
     site_import.add_argument("--from", dest="base_url", default="https://eventcph.dk",
                              help="address of the old website (default https://eventcph.dk)")
     site_import.add_argument("--no-images", action="store_true", help="do not download article images")
+    commands.add_parser("ad-placements", help="add the newer standard ad placements to sites that already run "
+                                              "approved AdSense units (used by the installer)")
 
     ingest = commands.add_parser("ingest", help="run one source now (fetches public pages)")
     ingest.add_argument("source", choices=sorted(available_sources()))
@@ -378,6 +380,9 @@ def _run(args: argparse.Namespace, conn: sqlite3.Connection, settings: Settings,
             args.report.parent.mkdir(parents=True, exist_ok=True)
             args.report.write_text(import_report(conn, summary.batch_id), encoding="utf-8")
         return asdict(summary)
+    if args.command == "ad-placements":
+        from .importers import eventcph
+        return {"extended": eventcph.extend_placements(conn)}
     if args.command == "import-eventcph":
         from .importers import eventcph
         return eventcph.run_for_domain(conn, settings, args.domain, base_url=args.base_url,
@@ -434,14 +439,26 @@ def _operate(args: argparse.Namespace, conn: sqlite3.Connection, settings: Setti
                 _scheduled_quality_scan(conn)
                 _scheduled_media_sweep(conn)
                 _scheduled_contact_purge(conn)
+                _scheduled_social(conn, settings)
                 return result
             while True:
                 operations.run_operation(conn, scheduler, worker, command="run --loop", settings=settings,
                                          outbox=outbox)
+                _scheduled_social(conn, settings)
                 time.sleep(args.tick_seconds)
     except operations.AlreadyRunning as exc:
         operations.record_skipped(conn, str(exc))
         return {"status": "skipped", "reason": str(exc)}
+
+
+def _scheduled_social(conn: sqlite3.Connection, settings: Settings) -> None:
+    """Send queued social posts for the channels the owner switched live; a failure never breaks the run."""
+    import logging
+    try:
+        from . import social
+        social.send_due(conn, backup_dir=settings.backup_dir)
+    except Exception:  # noqa: BLE001
+        logging.getLogger("event_universe.social").exception("sending social posts failed")
 
 
 def _scheduled_quality_scan(conn: sqlite3.Connection) -> None:

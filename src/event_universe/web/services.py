@@ -111,7 +111,7 @@ class ControlCenter:
     # -- dashboard --------------------------------------------------------------------------------------
     def metrics(self) -> dict[str, int]:
         today, midnight = self.today().isoformat(), self.midnight_utc()
-        scrapers = set(available_sources())
+        scrapers = set(available_sources(self.conn))
         active_sources = {r["source_id"] for r in self.q("SELECT source_id FROM event_sources WHERE active = 1")}
         enabled = {r["schedule_id"][7:] for r in self.q("SELECT schedule_id FROM schedules WHERE enabled = 1 AND "
                                                         "schedule_id LIKE 'ingest:%'")}
@@ -438,7 +438,7 @@ class ControlCenter:
 
     # -- sources --------------------------------------------------------------------------------------------
     def sources(self) -> list[dict]:
-        scrapers = available_sources()
+        scrapers = available_sources(self.conn)
         rows = []
         for s in self.q("SELECT * FROM event_sources ORDER BY source_id"):
             stats = self.one(
@@ -469,7 +469,7 @@ class ControlCenter:
         if source is None:
             raise ServiceError("unknown source")
         config = None
-        factory = available_sources().get(source_id)
+        factory = available_sources(self.conn).get(source_id)
         if factory:
             instance = factory()
             policy = instance.policy
@@ -1547,7 +1547,7 @@ class ControlCenter:
 
     def source_run(self, source_id: str, *, actor: str) -> str:
         """Queue a run for the existing worker: same ingestion engine, lock and rate limits as scheduled runs."""
-        if source_id not in available_sources():
+        if source_id not in available_sources(self.conn):
             raise ServiceError("this source has no scraper")
         if not self.scalar("SELECT active FROM event_sources WHERE source_id = ?", source_id):
             raise ServiceError("enable the source first")
