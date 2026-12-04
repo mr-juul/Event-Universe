@@ -110,11 +110,12 @@ def main(argv: list[str] | None = None) -> int:
     print()
     print("[1/3] Opretter / opdaterer databasen ...")
     try:
+        migrated = cli("migrate", "apply")  # also when automatic migration is switched off (backs up first)
         result = cli("init")
     except RuntimeError as exc:
         print(f"  FEJL: {exc}")
         return 1
-    applied = result.get("applied_migrations") or []
+    applied = (migrated.get("applied") or []) + (result.get("applied_migrations") or [])
     print(f"  OK: {(ROOT / result['database']).resolve()}" + (f" ({len(applied)} migrationer koert)" if applied
                                                                 else " (allerede opdateret)"))
     try:

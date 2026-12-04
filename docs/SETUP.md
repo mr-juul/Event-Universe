@@ -40,6 +40,8 @@ value`) and open a new terminal afterwards; already open terminals and VS Code k
 Since Phase 9.0 the owner's Windows user has `EVENT_UNIVERSE_AUTO_MIGRATE=0`. With a pending migration every
 command refuses to start, including `web serve`, `site serve` and the scheduled task, with
 `N pending migration(s) (…); automatic migration is off, run migrate apply first`. `init` only creates new databases.
+`INSTALLER.cmd` and **Configuration → Updates** run `migrate apply` themselves (with a backup first), so an update
+never leaves the database behind.
 The read-only commands `config`, `health` and `migrate status` and the `backup` commands still work.
 
 State on 2026-11-16 (checked without opening the database, by comparing the stored migration checksums in the file):
